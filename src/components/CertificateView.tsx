@@ -1,21 +1,39 @@
 import { Ionicons } from '@expo/vector-icons';
+import { useState } from 'react';
 import { Modal, ScrollView, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useBrand } from '@/components/Brand';
 import { Text } from '@/components/Text';
 import { Button, PressableScale } from '@/components/ui';
-import type { Activity } from '@/data/mock';
-import { certificateInfo } from '@/store/demo';
+import { errorText } from '@/lib/api';
+import { shareFile } from '@/lib/files';
+import type { Activity, Certificate } from '@/lib/types';
 import { colors, radius, shadow } from '@/theme';
 
-/** A released certificate: the printed look, its number and a download button (nothing is downloaded yet). */
-export function CertificateView({ activity, onClose, onDownload }: { activity: Activity | null; onClose: () => void; onDownload: () => void }) {
+export type CertificateTarget = { activity: Pick<Activity, 'title' | 'dates' | 'venue'>; info: NonNullable<Certificate['info']> };
+
+/** A released certificate: the printed look, its number, and the file the organization issued (when there is one). */
+export function CertificateView({ target, onClose, notify }: { target: CertificateTarget | null; onClose: () => void; notify: (m: string) => void }) {
   const brand = useBrand();
   const insets = useSafeAreaInsets();
-  const info = activity ? certificateInfo(activity) : null;
+  const activity = target?.activity;
+  const info = target?.info;
+  const [busy, setBusy] = useState(false);
+
+  const download = async () => {
+    if (!info?.file || busy) return;
+    setBusy(true);
+    try {
+      await shareFile(info.file);
+    } catch (e) {
+      notify(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
 
   return (
-    <Modal visible={!!activity} animationType="fade" statusBarTranslucent onRequestClose={onClose}>
+    <Modal visible={!!target} animationType="fade" statusBarTranslucent onRequestClose={onClose}>
       <View style={{ flex: 1, backgroundColor: colors.bg }}>
         <View style={[styles.bar, { paddingTop: insets.top + 8 }]}>
           <PressableScale accessibilityRole="button" accessibilityLabel="Close" onPress={onClose} style={styles.barBtn}>
@@ -54,7 +72,13 @@ export function CertificateView({ activity, onClose, onDownload }: { activity: A
               <Fact label="Status" value="Released" />
             </View>
 
-            <Button label="Download certificate" onPress={onDownload} />
+            {info.file ? (
+              <Button label={busy ? 'Preparing…' : 'Save or share the certificate file'} disabled={busy} onPress={download} />
+            ) : (
+              <Text style={styles.note}>
+                {info.agencyShort} has not uploaded a printable file yet. This page and its certificate number are your proof of completion.
+              </Text>
+            )}
           </ScrollView>
         )}
       </View>

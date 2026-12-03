@@ -1,18 +1,16 @@
 import { Ionicons } from '@expo/vector-icons';
 import { router } from 'expo-router';
 import { useState } from 'react';
-import { ScrollView, StyleSheet, View } from 'react-native';
-import { CertificateView } from '@/components/CertificateView';
+import { RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
 import { useToast } from '@/components/sheets';
 import { Text } from '@/components/Text';
 import { PressableScale } from '@/components/ui';
-import { Activity } from '@/data/mock';
+import type { NotificationItem } from '@/lib/types';
 import { useStore } from '@/store/AppStore';
-import { demoActions, NotificationRow, notificationsFor, useDemo } from '@/store/demo';
 import { colors, shadow } from '@/theme';
 
 /** Which heading a notification sits under, from how long ago it was sent. */
-const groupOf = (when: string) => (/just now|minute|hour|today/i.test(when) ? 'Today' : /yesterday/i.test(when) ? 'Yesterday' : 'Earlier');
+const groupOf = (when: string) => (/just now|min ago|hour|today/i.test(when) ? 'Today' : /yesterday/i.test(when) ? 'Yesterday' : 'Earlier');
 const ORDER = ['Today', 'Yesterday', 'Earlier'];
 
 /**
@@ -20,29 +18,43 @@ const ORDER = ['Today', 'Yesterday', 'Earlier'];
  * those show up here as a single row that points there, instead of a second set of buttons.
  */
 export default function Notifications() {
-  const demo = useDemo();
-  const { agencies } = useStore();
-  const rows = notificationsFor(demo, agencies.map((a) => a.id));
+  const { notifications: rows, agencies, markRead, refresh } = useStore();
   const unread = rows.filter((r) => r.unread);
-  const [certificate, setCertificate] = useState<Activity | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
   const { notify, toast } = useToast();
 
   const groups = ORDER.map((name) => ({ name, rows: rows.filter((r) => groupOf(r.when) === name) })).filter((g) => g.rows.length);
 
-  const open = (r: NotificationRow) => {
-    demoActions.markRead([r.id]);
-    if (r.certificate) setCertificate(r.certificate);
-    else if (r.to) router.navigate(r.to);
-    else if (r.link) router.navigate({ pathname: '/org/[agencyId]/activity/[id]', params: { agencyId: r.link.agencyId, id: r.link.activityId } });
+  const open = (r: NotificationItem) => {
+    if (r.unread) markRead([r.id]);
+    if (r.to) router.navigate(r.to);
+    else if (r.link) {
+      // activities open inside their organization, which must still be one of the participant's
+      if (agencies.some((a) => a.id === r.link!.agencyId)) router.navigate({ pathname: '/org/[agencyId]/activity/[id]', params: { agencyId: r.link.agencyId, id: r.link.activityId } });
+      else notify('You are no longer a member of this organization.');
+    }
   };
 
   return (
     <View style={{ flex: 1, backgroundColor: colors.bg }}>
-      <ScrollView contentContainerStyle={s.page} showsVerticalScrollIndicator={false}>
+      <ScrollView
+        contentContainerStyle={s.page}
+        showsVerticalScrollIndicator={false}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={async () => {
+              setRefreshing(true);
+              await refresh().catch(() => notify('Could not refresh. Check your connection.'));
+              setRefreshing(false);
+            }}
+          />
+        }
+      >
         {unread.length > 0 && (
           <View style={s.bar}>
             <Text style={s.count}>{unread.length} new</Text>
-            <PressableScale accessibilityRole="button" scaleTo={0.94} hitSlop={10} onPress={() => demoActions.markRead(unread.map((u) => u.id))}>
+            <PressableScale accessibilityRole="button" scaleTo={0.94} hitSlop={10} onPress={() => markRead()}>
               <Text style={s.markAll}>Mark all as read</Text>
             </PressableScale>
           </View>
@@ -67,7 +79,7 @@ export default function Notifications() {
                 {g.rows.map((r, i) => (
                   <PressableScale key={r.id} scaleTo={0.99} accessibilityRole="button" accessibilityLabel={`${r.title}. ${r.body}`} onPress={() => open(r)} style={[s.row, i > 0 && s.rowLine, r.unread && s.rowUnread]}>
                     <View style={[s.tile, r.icon === 'lock-closed-outline' && { backgroundColor: colors.dangerSoft }]}>
-                      <Ionicons name={r.icon} size={20} color={r.icon === 'lock-closed-outline' ? colors.danger : colors.primary} />
+                      <Ionicons name={r.icon as React.ComponentProps<typeof Ionicons>['name']} size={20} color={r.icon === 'lock-closed-outline' ? colors.danger : colors.primary} />
                     </View>
                     <View style={{ flex: 1, gap: 3 }}>
                       <View style={s.head}>
@@ -91,14 +103,6 @@ export default function Notifications() {
         ))}
       </ScrollView>
 
-      <CertificateView
-        activity={certificate}
-        onClose={() => setCertificate(null)}
-        onDownload={() => {
-          setCertificate(null);
-          notify('Certificate saved to your device (sample)');
-        }}
-      />
       {toast}
     </View>
   );

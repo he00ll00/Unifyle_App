@@ -1,29 +1,15 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useMemo, useState } from 'react';
-import { Linking, StyleSheet, View } from 'react-native';
-import { Text, TextInput } from '@/components/Text';
+import { ActivityIndicator, Linking, StyleSheet, View } from 'react-native';
 import { useBrand } from '@/components/Brand';
 import { BottomSheet, StatusPill } from '@/components/bits';
 import { ChecklistRows, FormOpener } from '@/components/forms';
-import { MaterialViewer } from '@/components/MaterialViewer';
+import { Text, TextInput } from '@/components/Text';
 import { Button, Card, Chip, PressableScale } from '@/components/ui';
-import type { Activity } from '@/data/mock';
-import { activityExtras } from '@/data/extras';
-import {
-  allSessions,
-  attendanceDays,
-  attendanceDone,
-  attendanceTotal,
-  certificateRules,
-  days,
-  materialGroups,
-  materialTypes,
-  nextSession,
-  overviewOf,
-  progressOf,
-  SampleMaterial,
-} from '@/data/sample';
-import { certificateStatus, demoActions, useDemo } from '@/store/demo';
+import { errorText } from '@/lib/api';
+import { openFile, removeOffline, saveOffline, useOffline } from '@/lib/files';
+import type { ActivityDetail, FileRef, Material } from '@/lib/types';
+import { useStore } from '@/store/AppStore';
 import { colors, radius, shadow } from '@/theme';
 
 export type TabName = 'Overview' | 'Sessions' | 'Materials' | 'Attendance' | 'Submissions' | 'Updates';
@@ -58,8 +44,8 @@ const Bullets = ({ items }: { items: string[] }) => {
   const brand = useBrand();
   return (
     <View style={{ gap: 6 }}>
-      {items.map((t) => (
-        <View key={t} style={s.bulletRow}>
+      {items.map((t, i) => (
+        <View key={`${i}-${t}`} style={s.bulletRow}>
           <View style={[s.dot, { backgroundColor: brand.primary }]} />
           <Text style={[s.body, { flex: 1 }]}>{t}</Text>
         </View>
@@ -68,56 +54,60 @@ const Bullets = ({ items }: { items: string[] }) => {
   );
 };
 
+/** Opens a material: links in the browser, files in the phone's viewer. */
+async function openMaterial(m: Material, notify: Notify) {
+  try {
+    if (m.link) await Linking.openURL(m.link);
+    else if (m.url) await openFile(m as FileRef);
+    else notify('This material has no file yet.');
+  } catch (e) {
+    notify(errorText(e));
+  }
+}
+
 /* ------------------------------ Overview ------------------------------ */
 
-export function OverviewTab({ activity, goTo }: { activity: Activity; goTo: GoTo }) {
+export function OverviewTab({ detail, goTo, notify }: { detail: ActivityDetail; goTo: GoTo; notify: Notify }) {
   const brand = useBrand();
-  const p = progressOf(activity);
-  const overview = overviewOf(activity);
-  const extras = activityExtras(activity);
-  const [flow, setFlow] = useState(false);
-  const programFlow: SampleMaterial = {
-    id: 'program-flow',
-    badge: 'PDF',
-    type: 'PDF',
-    title: overview.programFlow.file.replace(/\.pdf$/i, '').replace(/_/g, ' '),
-    meta: `PDF · ${overview.programFlow.size}`,
-    by: 'Program flow',
-    uploaded: 'Uploaded Jun 05, 2025',
-    primary: 'View',
-  };
+  const { overview, next, info, activity } = detail;
+  const p = overview.progress;
+  const facts = [
+    ['Funding source', overview.funding],
+    ['Activity lead', overview.lead],
+    ['Target participants', `${activity.capacity ? `${activity.capacity.max} ` : ''}${overview.audience}`.trim()],
+    ['Topics', overview.topics],
+    ['Documentation', overview.documentation],
+  ].filter(([, v]) => !!v);
+  const flowFile = overview.programFlow?.file;
+  const flow = flowFile ? detail.materials.flatMap((g) => g.items).find((m) => m.fileName === flowFile || m.title === flowFile.replace(/\.[a-z0-9]+$/i, '')) : undefined;
 
   return (
     <View style={{ gap: 12 }}>
-      <MaterialViewer material={flow ? programFlow : null} onClose={() => setFlow(false)} onOpenLink={() => {}} />
       {/* Opens the session's details, where its materials and schedule are. */}
-      <PressableScale
-        scaleTo={0.98}
-        accessibilityRole="button"
-        accessibilityLabel={`Next session: ${nextSession.title}`}
-        onPress={() => goTo('Sessions', { session: { id: nextSession.id, view: 'detail' } })}
-      >
-        {/* A solid brand-colour card with white text, so it stands apart from the white cards below. */}
-        <Card style={{ gap: 4, backgroundColor: brand.primary }}>
-          <View style={s.between}>
-            <Text style={[s.kicker, { color: 'rgba(255,255,255,0.85)' }]}>{nextSession.status === 'In progress' ? 'Happening now' : 'Up next'}</Text>
-            <Ionicons name="chevron-forward" size={16} color="#fff" />
-          </View>
-          <Text style={[s.h, { color: '#fff' }]}>{nextSession.title}</Text>
-          <Text style={[s.meta, { color: '#fff' }]}>
-            {nextSession.date} · {nextSession.range}
-          </Text>
-          <Text style={[s.meta, { color: '#fff' }]}>{nextSession.venue}</Text>
-          <Text style={[s.meta, { color: '#fff', fontWeight: '700' }]}>{nextSession.speaker}</Text>
-        </Card>
-      </PressableScale>
+      {next && (
+        <PressableScale scaleTo={0.98} accessibilityRole="button" accessibilityLabel={`Next session: ${next.title}`} onPress={() => goTo('Sessions', { session: { id: next.id, view: 'detail' } })}>
+          {/* A solid brand-colour card with white text, so it stands apart from the white cards below. */}
+          <Card style={{ gap: 4, backgroundColor: brand.primary }}>
+            <View style={s.between}>
+              <Text style={[s.kicker, { color: 'rgba(255,255,255,0.85)' }]}>{next.status === 'In progress' ? 'Happening now' : 'Up next'}</Text>
+              <Ionicons name="chevron-forward" size={16} color="#fff" />
+            </View>
+            <Text style={[s.h, { color: '#fff' }]}>{next.title}</Text>
+            <Text style={[s.meta, { color: '#fff' }]}>
+              {next.date} · {next.range}
+            </Text>
+            {next.venue ? <Text style={[s.meta, { color: '#fff' }]}>{next.venue}</Text> : null}
+            {next.speaker ? <Text style={[s.meta, { color: '#fff', fontWeight: '700' }]}>{next.speaker}</Text> : null}
+          </Card>
+        </PressableScale>
+      )}
 
       {/* One card: the progress bar and what has been completed so far. */}
       <Card style={{ gap: 8 }}>
         <View style={s.between}>
           <Text style={[s.h, { color: brand.dark }]}>Activity progress</Text>
           <Text style={[s.h, { color: brand.primary }]}>
-            {p.day} {p.pct}%
+            {p.day} · {p.pct}%
           </Text>
         </View>
         <View style={[s.track, { backgroundColor: brand.soft }]}>
@@ -127,91 +117,109 @@ export function OverviewTab({ activity, goTo }: { activity: Activity; goTo: GoTo
       </Card>
 
       <Section title="About this activity" icon="information-circle-outline">
-        <Text style={s.body}>{overview.about}</Text>
-        <View>
-          <Field small label="Funding source" value={overview.funding} />
-          <Field small label="Activity lead" value={overview.lead} />
-          <Field small label="Target participants" value={`${activity.capacity?.max ?? 50} ${overview.audience}`} />
-          <Field small label="Topics" value={overview.topics} />
-          <Field small label="Documentation" value={overview.documentation} />
-        </View>
-        <View style={s.divider} />
-        <View style={s.between}>
-          <View style={{ flex: 1 }}>
-            <Text style={s.name}>Program flow</Text>
-            <Text style={s.meta}>
-              {overview.programFlow.file} · {overview.programFlow.size}
-            </Text>
+        <Text style={s.body}>{overview.about || 'The organization has not added a description yet.'}</Text>
+        {facts.length > 0 && (
+          <View>
+            {facts.map(([k, v]) => (
+              <Field key={k} small label={k} value={v} />
+            ))}
           </View>
-          <Pill label="View" onPress={() => setFlow(true)} />
-        </View>
+        )}
+        {flowFile ? (
+          <>
+            <View style={s.divider} />
+            <View style={s.between}>
+              <View style={{ flex: 1 }}>
+                <Text style={s.name}>Program flow</Text>
+                <Text style={s.meta}>
+                  {flowFile}
+                  {overview.programFlow?.size ? ` · ${overview.programFlow.size}` : ''}
+                </Text>
+              </View>
+              {flow ? <Pill label="View" onPress={() => openMaterial(flow, notify)} /> : null}
+            </View>
+          </>
+        ) : null}
       </Section>
 
       {/* The date, time and venue are in the header above, so this card only adds the rooms and the way there. */}
       <Section title="Rooms and directions" icon="navigate-outline">
-        <Text style={s.body}>{overview.schedule.rooms}</Text>
-        <Text style={s.body}>{extras.directions.tip}</Text>
-        <Pill label="Open in Maps" onPress={() => Linking.openURL(`https://maps.google.com/?q=${encodeURIComponent(extras.directions.address)}`).catch(() => {})} />
+        {overview.schedule.rooms ? <Text style={s.body}>Rooms: {overview.schedule.rooms}</Text> : null}
+        {info.directions.tip ? <Text style={s.body}>{info.directions.tip}</Text> : null}
+        <Pill label="Open in Maps" onPress={() => Linking.openURL(`https://maps.google.com/?q=${encodeURIComponent(info.directions.address)}`).catch(() => notify('Could not open Maps'))} />
       </Section>
 
-      <Section title="What to bring" icon="bag-handle-outline">
-        <Bullets items={extras.bring} />
-      </Section>
+      {info.bring.length > 0 && (
+        <Section title="What to bring" icon="bag-handle-outline">
+          <Bullets items={info.bring} />
+        </Section>
+      )}
 
-      <Section title="Participating agencies" icon="business-outline">
-        {overview.hosts.map((h) => (
-          <View key={h.name} style={s.between}>
-            <Text style={[s.name, { flex: 1 }]}>{h.name}</Text>
-            <StatusPill label={h.role} tone="muted" />
-          </View>
-        ))}
-      </Section>
-
-      <Section title="Objectives" icon="flag-outline">
-        <Bullets items={overview.objectives} />
-      </Section>
-
-      <Section title="Expected outcomes" icon="trophy-outline">
-        <Bullets items={overview.outcomes} />
-      </Section>
-
-      <Section title="Resource persons and facilitators" icon="people-outline">
-        {overview.people.map((p2) => (
-          <View key={p2.name} style={s.person}>
-            <View style={[s.avatar, { backgroundColor: brand.soft }]}>
-              <Text style={[s.avatarText, { color: brand.dark }]}>{p2.initials}</Text>
+      {overview.hosts.length > 0 && (
+        <Section title="Participating agencies" icon="business-outline">
+          {overview.hosts.map((h) => (
+            <View key={h.name} style={s.between}>
+              <Text style={[s.name, { flex: 1 }]}>{h.name}</Text>
+              <StatusPill label={h.role} tone="muted" />
             </View>
-            <View>
-              <Text style={s.name}>{p2.name}</Text>
-              <Text style={s.meta}>{p2.role}</Text>
-            </View>
-          </View>
-        ))}
-      </Section>
+          ))}
+        </Section>
+      )}
 
-      <Section title="Questions? Contact the coordinator" icon="chatbubble-ellipses-outline">
-        <Pill label={`Email ${extras.contact.role.toLowerCase()}`} primary onPress={() => Linking.openURL(`mailto:${extras.contact.email}`).catch(() => {})} />
-      </Section>
+      {overview.objectives.length > 0 && (
+        <Section title="Objectives" icon="flag-outline">
+          <Bullets items={overview.objectives} />
+        </Section>
+      )}
+
+      {overview.outcomes.length > 0 && (
+        <Section title="Expected outcomes" icon="trophy-outline">
+          <Bullets items={overview.outcomes} />
+        </Section>
+      )}
+
+      {overview.people.length > 0 && (
+        <Section title="Resource persons and facilitators" icon="people-outline">
+          {overview.people.map((p2) => (
+            <View key={p2.name} style={s.person}>
+              <View style={[s.avatar, { backgroundColor: brand.soft }]}>
+                <Text style={[s.avatarText, { color: brand.dark }]}>{p2.initials}</Text>
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={s.name}>{p2.name}</Text>
+                <Text style={s.meta}>{p2.role}</Text>
+              </View>
+            </View>
+          ))}
+        </Section>
+      )}
+
+      {info.contact.email ? (
+        <Section title="Questions? Contact the coordinator" icon="chatbubble-ellipses-outline">
+          {info.contact.note ? <Text style={s.body}>{info.contact.note}</Text> : null}
+          <Pill label={`Email the ${info.contact.role.toLowerCase()}`} primary onPress={() => Linking.openURL(`mailto:${info.contact.email}`).catch(() => notify('Could not open your email app'))} />
+        </Section>
+      ) : null}
     </View>
   );
 }
 
 /* ------------------------------ Updates ------------------------------ */
 
-/** Announcements from the agency about this activity (the web console's Messaging, one activity at a time). */
-export function UpdatesTab({ activity }: { activity: Activity }) {
+/** Announcements from the staff in this activity's group chat. */
+export function UpdatesTab({ detail }: { detail: ActivityDetail }) {
   const brand = useBrand();
-  const { updates } = activityExtras(activity);
-  if (updates.length === 0)
+  if (detail.updates.length === 0)
     return (
       <Card style={{ alignItems: 'center', gap: 6, paddingVertical: 28 }}>
         <Ionicons name="megaphone-outline" size={28} color={brand.primary} />
         <Text style={[s.h, { color: brand.dark }]}>No updates yet</Text>
+        {!detail.registered && <Text style={s.meta}>Register to see announcements for this activity.</Text>}
       </Card>
     );
   return (
     <View style={{ gap: 12 }}>
-      {updates.map((u) => (
+      {detail.updates.map((u) => (
         <Card key={u.id} style={{ gap: 8 }}>
           <View style={s.sectionHead}>
             <View style={[s.sectionIcon, { backgroundColor: brand.soft }]}>
@@ -236,14 +244,16 @@ export function UpdatesTab({ activity }: { activity: Activity }) {
 // Only the session happening now gets color; everything else is quiet grey.
 const statusTone = { Completed: 'muted', 'In progress': 'ok', 'Up next': 'muted', Scheduled: 'muted' } as const;
 
-export function SessionsTab({ focus, onFocus, goTo, notify }: {
+export function SessionsTab({ detail, focus, onFocus, goTo, notify }: {
+  detail: ActivityDetail;
   focus: SessionFocus | null;
   onFocus: (focus: SessionFocus | null) => void;
   goTo: GoTo;
   notify: Notify;
 }) {
   const brand = useBrand();
-  const session = focus ? allSessions.find((x) => x.id === focus.id) : undefined;
+  const all = detail.days.flatMap((d) => d.sessions);
+  const session = focus ? all.find((x) => x.id === focus.id) : undefined;
 
   if (session && focus?.view === 'detail') {
     return (
@@ -255,7 +265,7 @@ export function SessionsTab({ focus, onFocus, goTo, notify }: {
         <Card style={{ gap: 10 }}>
           <View style={s.between}>
             <Text style={[s.kicker, { color: brand.primary }]}>
-              {session.kind.charAt(0) + session.kind.slice(1).toLowerCase()} · Day {session.date.includes('17') ? 1 : session.date.includes('18') ? 2 : 3}
+              {session.kind} · Day {session.day}
             </Text>
             <StatusPill label={session.status} tone={statusTone[session.status]} />
           </View>
@@ -263,35 +273,43 @@ export function SessionsTab({ focus, onFocus, goTo, notify }: {
           <View style={s.grid2}>
             <Field label="Date" value={session.date} />
             <Field label="Time" value={session.range} />
-            <Field label="Resource person" value={session.speaker} />
-            <Field label="Venue / room" value={session.venue} />
+            {session.speaker ? <Field label="Resource person" value={session.speaker} /> : null}
+            {session.venue ? <Field label="Venue / room" value={session.venue} /> : null}
           </View>
-          <Text style={s.body}>{session.about}</Text>
+          {session.about ? <Text style={s.body}>{session.about}</Text> : null}
         </Card>
 
-        <Card style={{ gap: 8 }}>
-          <Text style={[s.h, { color: brand.dark }]}>Check-in</Text>
-          <View style={s.grid2}>
-            <Field label="Check-in window" value={`${session.opens} – ${session.closes}`} />
-          </View>
-        </Card>
+        {detail.registered && (
+          <Card style={{ gap: 8 }}>
+            <View style={s.between}>
+              <Text style={[s.h, { color: brand.dark }]}>Check-in</Text>
+              {session.checkInOpen && <StatusPill label="Open now" tone="ok" />}
+            </View>
+            <View style={s.grid2}>
+              <Field label="Check-in window" value={`${session.opens} – ${session.closes}`} />
+              <Field label="Session code" value={session.shortCode} />
+            </View>
+            <Text style={s.meta}>Scan the QR code at the venue, or type the session code on the Check-in tab.</Text>
+          </Card>
+        )}
 
         <Card style={{ gap: 8 }}>
           <Text style={[s.h, { color: brand.dark }]}>Session materials</Text>
           <Pill
-            label="View Session Materials"
+            label={session.files > 0 ? `View session materials (${session.files})` : 'View session materials'}
             onPress={() => (session.files > 0 ? goTo('Materials', { materials: session.title }) : notify('No materials uploaded for this session yet'))}
           />
         </Card>
 
         <Card style={{ gap: 8 }}>
           <Text style={[s.h, { color: brand.dark }]}>Session schedule</Text>
-          <Pill label="View Session Schedule" onPress={() => onFocus({ id: session.id, view: 'schedule' })} />
+          <Pill label="View session schedule" onPress={() => onFocus({ id: session.id, view: 'schedule' })} />
         </Card>
-
       </View>
     );
   }
+
+  if (all.length === 0) return <Text style={s.empty}>The schedule has not been posted yet.</Text>;
 
   return (
     <View style={{ gap: 16 }}>
@@ -301,39 +319,41 @@ export function SessionsTab({ focus, onFocus, goTo, notify }: {
           <Text style={[s.meta, { color: brand.primary, fontWeight: '700' }]}>Back to session details</Text>
         </PressableScale>
       )}
-      {days.map((day) => (
-        <View key={day.label} style={{ gap: 8 }}>
-          <View style={s.dayHead}>
-            <Text style={s.dayLabel}>{day.label}</Text>
-            {day.today && <StatusPill label="Today" tone="ok" />}
+      {detail.days
+        .filter((d) => d.sessions.length > 0)
+        .map((day) => (
+          <View key={day.n} style={{ gap: 8 }}>
+            <View style={s.dayHead}>
+              <Text style={s.dayLabel}>{day.label}</Text>
+              {day.today && <StatusPill label="Today" tone="ok" />}
+            </View>
+            {day.sessions.map((sess) => {
+              const picked = sess.id === session?.id;
+              return (
+                <PressableScale key={sess.id} scaleTo={0.98} onPress={() => onFocus({ id: sess.id, view: 'detail' })} style={s.sessionRow}>
+                  <View style={s.timeCol}>
+                    <Text style={[s.time, picked && { color: brand.primary }]}>{sess.time}</Text>
+                    <Text style={s.timeAp}>{sess.period}</Text>
+                  </View>
+                  <Card style={[{ flex: 1, gap: 4 }, picked && { backgroundColor: brand.soft, borderWidth: 2, borderColor: brand.primary }]}>
+                    <View style={s.between}>
+                      <Text style={[s.kicker, { color: brand.primary }]}>{sess.kind}</Text>
+                      {picked && <StatusPill label="Selected" tone="ok" />}
+                    </View>
+                    <View style={s.between}>
+                      <Text style={[s.name, { flex: 1 }]}>{sess.title}</Text>
+                      <Ionicons name="chevron-forward" size={16} color={colors.muted} />
+                    </View>
+                    {sess.speaker ? <Text style={s.meta}>{sess.speaker}</Text> : null}
+                    <View style={[s.statusRow, { marginTop: 4 }]}>
+                      <StatusPill label={sess.status} tone={statusTone[sess.status]} />
+                    </View>
+                  </Card>
+                </PressableScale>
+              );
+            })}
           </View>
-          {day.sessions.map((sess) => {
-            const picked = sess.id === session?.id;
-            return (
-              <PressableScale key={sess.id} scaleTo={0.98} onPress={() => onFocus({ id: sess.id, view: 'detail' })} style={s.sessionRow}>
-                <View style={s.timeCol}>
-                  <Text style={[s.time, picked && { color: brand.primary }]}>{sess.time}</Text>
-                  <Text style={s.timeAp}>{sess.period}</Text>
-                </View>
-                <Card style={[{ flex: 1, gap: 4 }, picked && { backgroundColor: brand.soft, borderWidth: 2, borderColor: brand.primary }]}>
-                  <View style={s.between}>
-                    <Text style={[s.kicker, { color: brand.primary }]}>{sess.kind}</Text>
-                    {picked && <StatusPill label="Selected" tone="ok" />}
-                  </View>
-                  <View style={s.between}>
-                    <Text style={[s.name, { flex: 1 }]}>{sess.title}</Text>
-                    <Ionicons name="chevron-forward" size={16} color={colors.muted} />
-                  </View>
-                  <Text style={s.meta}>{sess.speaker}</Text>
-                  <View style={[s.statusRow, { marginTop: 4 }]}>
-                    <StatusPill label={sess.status} tone={statusTone[sess.status]} />
-                  </View>
-                </Card>
-              </PressableScale>
-            );
-          })}
-        </View>
-      ))}
+        ))}
     </View>
   );
 }
@@ -349,8 +369,8 @@ function Field({ label, value, small }: { label: string; value: string; small?: 
     );
   return (
     <View style={{ width: '48%', gap: 2 }}>
-      <Text style={small ? s.smallLabel : s.kicker}>{label}</Text>
-      <Text style={small ? s.smallValue : s.name}>{value}</Text>
+      <Text style={s.kicker}>{label}</Text>
+      <Text style={s.name}>{value}</Text>
     </View>
   );
 }
@@ -358,11 +378,7 @@ function Field({ label, value, small }: { label: string; value: string; small?: 
 function Pill({ label, primary, onPress }: { label: string; primary?: boolean; onPress?: () => void }) {
   const brand = useBrand();
   return (
-    <PressableScale
-      accessibilityRole="button"
-      onPress={onPress}
-      style={[s.pillBtn, { backgroundColor: primary ? brand.primary : brand.soft }]}
-    >
+    <PressableScale accessibilityRole="button" onPress={onPress} style={[s.pillBtn, { backgroundColor: primary ? brand.primary : brand.soft }]}>
       <Text style={[s.pillBtnText, { color: primary ? '#fff' : brand.dark }]}>{label}</Text>
     </PressableScale>
   );
@@ -370,50 +386,63 @@ function Pill({ label, primary, onPress }: { label: string; primary?: boolean; o
 
 /* ------------------------------ Materials ------------------------------ */
 
-/** Size in MB from a label like "PowerPoint · 4.8 MB" or "Word · 120 KB". */
-const sizeMb = (meta: string) => {
-  const m = /([\d.]+)\s*(KB|MB)/.exec(meta);
-  return m ? (m[2] === 'KB' ? Number(m[1]) / 1024 : Number(m[1])) : 0;
-};
-
-export function MaterialsTab({ notify, session: initialSession = '' }: { notify: Notify; session?: string }) {
+export function MaterialsTab({ detail, notify, session: initialSession = '' }: { detail: ActivityDetail; notify: Notify; session?: string }) {
   const brand = useBrand();
-  const [viewing, setViewing] = useState<SampleMaterial | null>(null);
   const [query, setQuery] = useState('');
   const [filtering, setFiltering] = useState(false);
+  const [working, setWorking] = useState<string | null>(null);
   // Filters live in the sheet behind the filter button: a session name (empty = all sessions) and a file type.
   const [session, setSession] = useState(initialSession);
-  const [type, setType] = useState<(typeof materialTypes)[number]>('All types');
-  const { offline } = useDemo();
-  const savedIds = Object.keys(offline).filter((id) => offline[id] === 'saved');
-  const savedMb = materialGroups.flatMap((g) => g.items).filter((m) => offline[m.id] === 'saved').reduce((sum, m) => sum + sizeMb(m.meta), 0);
+  const [type, setType] = useState('All types');
+  const offline = useOffline();
+  const all = detail.materials.flatMap((g) => g.items);
+  const types = ['All types', ...new Set(all.map((m) => m.type))];
+  const savedUrls = all.map((m) => m.url).filter((u): u is string => !!u && !!offline[u]);
+  const savedMb = savedUrls.reduce((sum, u) => sum + (offline[u]?.size ?? 0), 0) / 1048576;
   const active = (session.trim() ? 1 : 0) + (type !== 'All types' ? 1 : 0);
 
   const groups = useMemo(
     () =>
-      materialGroups
+      detail.materials
         .filter((g) => g.title.toLowerCase().includes(session.trim().toLowerCase()))
         .map((g) => ({
           ...g,
-          items: g.items.filter(
-            (m) => (type === 'All types' || m.type === type) && m.title.toLowerCase().includes(query.trim().toLowerCase()),
-          ),
+          items: g.items.filter((m) => (type === 'All types' || m.type === type) && m.title.toLowerCase().includes(query.trim().toLowerCase())),
         }))
         .filter((g) => g.items.length > 0),
-    [query, session, type],
+    [detail.materials, query, session, type],
   );
+
+  const toggleOffline = async (m: Material) => {
+    if (!m.url) return;
+    if (offline[m.url]) {
+      removeOffline([m.url]);
+      return notify('Offline copy removed');
+    }
+    setWorking(m.id);
+    try {
+      await saveOffline(m as FileRef);
+      notify('Saved for offline use');
+    } catch (e) {
+      notify(errorText(e));
+    } finally {
+      setWorking(null);
+    }
+  };
+
+  const open = async (m: Material) => {
+    setWorking(m.id);
+    await openMaterial(m, notify);
+    setWorking(null);
+  };
+
+  if (all.length === 0) return <Text style={s.empty}>No materials have been uploaded yet.</Text>;
 
   return (
     <View style={{ gap: 12 }}>
       <View style={s.search}>
         <Ionicons name="search" size={16} color={colors.muted} />
-        <TextInput
-          value={query}
-          onChangeText={setQuery}
-          placeholder="Search materials"
-          placeholderTextColor={colors.muted}
-          style={s.searchInput}
-        />
+        <TextInput value={query} onChangeText={setQuery} placeholder="Search materials" placeholderTextColor={colors.muted} style={s.searchInput} />
         <PressableScale scaleTo={0.9} accessibilityRole="button" accessibilityLabel="Filter materials" onPress={() => setFiltering(true)} style={s.filterBtn}>
           <Ionicons name="options-outline" size={20} color={active ? brand.primary : colors.muted} />
           {active > 0 && <View style={[s.filterDot, { backgroundColor: brand.primary }]} />}
@@ -423,10 +452,18 @@ export function MaterialsTab({ notify, session: initialSession = '' }: { notify:
       <View style={[s.offlineBar, { backgroundColor: brand.soft }]}>
         <Ionicons name="cloud-done-outline" size={18} color={brand.primary} />
         <Text style={[s.meta, { flex: 1, color: brand.dark }]}>
-          {savedIds.length === 0 ? 'No files saved for offline use yet.' : `${savedIds.length} file${savedIds.length === 1 ? '' : 's'} saved offline · ${savedMb.toFixed(1)} MB`}
+          {savedUrls.length === 0 ? 'No files saved for offline use yet.' : `${savedUrls.length} file${savedUrls.length === 1 ? '' : 's'} saved offline · ${savedMb.toFixed(1)} MB`}
         </Text>
-        {savedIds.length > 0 && (
-          <PressableScale accessibilityRole="button" scaleTo={0.94} hitSlop={8} onPress={() => { savedIds.forEach(demoActions.removeOffline); notify('Offline copies removed'); }}>
+        {savedUrls.length > 0 && (
+          <PressableScale
+            accessibilityRole="button"
+            scaleTo={0.94}
+            hitSlop={8}
+            onPress={() => {
+              removeOffline(savedUrls);
+              notify('Offline copies removed');
+            }}
+          >
             <Text style={[s.meta, { color: brand.primary, fontWeight: '700' }]}>Remove all</Text>
           </PressableScale>
         )}
@@ -438,9 +475,8 @@ export function MaterialsTab({ notify, session: initialSession = '' }: { notify:
         <View key={g.title} style={{ gap: 10 }}>
           <Text style={[s.name, { color: brand.dark }]}>{g.title}</Text>
           {g.items.map((m) => {
-            const state = offline[m.id];
-            const saved = state === 'saved';
-            const saving = state === 'saving';
+            const saved = !!(m.url && offline[m.url]);
+            const busy = working === m.id;
             return (
               <Card key={m.id} style={{ gap: 8 }}>
                 <View style={{ flexDirection: 'row', gap: 12 }}>
@@ -452,31 +488,17 @@ export function MaterialsTab({ notify, session: initialSession = '' }: { notify:
                     <View style={s.statusRow}>
                       <Text style={s.meta}>{m.meta}</Text>
                       {saved && <StatusPill label="Offline" tone="ok" />}
-                      {saving && <StatusPill label="Saving…" tone="ok" />}
                     </View>
+                    <Text style={s.meta}>{m.uploaded}</Text>
                   </View>
                 </View>
                 <View style={s.fileActions}>
-                  <PressableScale style={[s.fileBtn, { backgroundColor: brand.soft }]} onPress={() => setViewing(m)}>
-                    <Text style={[s.fileBtnText, { color: brand.dark }]}>{m.primary}</Text>
+                  <PressableScale style={[s.fileBtn, { backgroundColor: brand.soft }]} disabled={busy} onPress={() => open(m)}>
+                    {busy ? <ActivityIndicator color={brand.primary} /> : <Text style={[s.fileBtnText, { color: brand.dark }]}>{m.primary}</Text>}
                   </PressableScale>
-                  {m.type !== 'Link' && (
-                    <PressableScale
-                      style={[s.fileBtn, { backgroundColor: colors.bg }]}
-                      disabled={saving}
-                      onPress={() => {
-                        if (saved) {
-                          demoActions.removeOffline(m.id);
-                          notify('Offline copy removed');
-                        } else {
-                          demoActions.saveOffline(m.id);
-                          notify('Saving for offline use (sample)');
-                        }
-                      }}
-                    >
-                      <Text style={[s.fileBtnText, { color: colors.text }]}>
-                        {saving ? 'Saving…' : saved ? 'Remove offline copy' : 'Download for offline'}
-                      </Text>
+                  {m.url && (
+                    <PressableScale style={[s.fileBtn, { backgroundColor: colors.bg }]} disabled={busy} onPress={() => toggleOffline(m)}>
+                      <Text style={[s.fileBtnText, { color: colors.text }]}>{saved ? 'Remove offline copy' : 'Download for offline'}</Text>
                     </PressableScale>
                   )}
                 </View>
@@ -490,13 +512,7 @@ export function MaterialsTab({ notify, session: initialSession = '' }: { notify:
         <Text style={s.kicker}>Session</Text>
         <View style={s.sessionInput}>
           <Ionicons name="search" size={16} color={colors.muted} />
-          <TextInput
-            value={session}
-            onChangeText={setSession}
-            placeholder="Type a session name"
-            placeholderTextColor={colors.muted}
-            style={s.searchInput}
-          />
+          <TextInput value={session} onChangeText={setSession} placeholder="Type a session name" placeholderTextColor={colors.muted} style={s.searchInput} />
         </View>
         <View style={s.chips}>
           <Chip label="All sessions" active={!session.trim()} onPress={() => setSession('')} />
@@ -504,7 +520,7 @@ export function MaterialsTab({ notify, session: initialSession = '' }: { notify:
 
         <Text style={[s.kicker, { marginTop: 4 }]}>File type</Text>
         <View style={s.chips}>
-          {materialTypes.map((t) => (
+          {types.map((t) => (
             <Chip key={t} label={t} active={type === t} onPress={() => setType(t)} />
           ))}
         </View>
@@ -522,12 +538,6 @@ export function MaterialsTab({ notify, session: initialSession = '' }: { notify:
           <Button label="Show results" style={{ flex: 1 }} onPress={() => setFiltering(false)} />
         </View>
       </BottomSheet>
-
-      <MaterialViewer
-        material={viewing}
-        onClose={() => setViewing(null)}
-        onOpenLink={() => notify('Opening the link in your browser (sample)')}
-      />
     </View>
   );
 }
@@ -536,33 +546,43 @@ export function MaterialsTab({ notify, session: initialSession = '' }: { notify:
 
 const attTone = { 'Checked in': 'ok', 'Checked out': 'ok', 'Pending sync': 'warn', 'Not checked in': 'muted', 'Not yet open': 'muted' } as const;
 
-export function AttendanceTab() {
+export function AttendanceTab({ detail }: { detail: ActivityDetail }) {
   const brand = useBrand();
-  const pending = attendanceDays.flatMap((d) => d.rows).filter((r) => r.status === 'Pending sync').length;
-  const pct = Math.round((attendanceDone / attendanceTotal) * 100);
+  const { pendingCheckIns } = useStore();
+  const att = detail.attendance;
+  if (!att) return <Text style={s.empty}>Register for this activity to check in and track your attendance.</Text>;
+  if (att.total === 0) return <Text style={s.empty}>The schedule has not been posted yet.</Text>;
+
+  const rule = detail.certificate?.requirements.find((r) => r.key === 'attendance');
+  const needed = /(\d+)%/.exec(rule?.label ?? '')?.[1];
   return (
     <View style={{ gap: 12 }}>
       <Card style={{ gap: 8 }}>
         <View style={s.between}>
           <Text style={[s.h, { color: brand.dark }]}>Check points</Text>
           <Text style={[s.big, { color: brand.primary }]}>
-            {attendanceDone}/{attendanceTotal}
+            {att.done}/{att.total}
           </Text>
         </View>
         <Text style={s.meta}>
-          {pct}% so far · {certificateRules.minAttendance}% needed
+          {detail.certificate?.pct ?? 0}% of held sessions attended{needed ? ` · ${needed}% needed for the certificate` : ''}
         </Text>
+        {pendingCheckIns > 0 && (
+          <Text style={[s.meta, { color: colors.warn }]}>
+            {pendingCheckIns} check-in{pendingCheckIns === 1 ? '' : 's'} saved on this phone, waiting to sync
+          </Text>
+        )}
       </Card>
 
-      {attendanceDays.map((d) => (
-        <View key={d.label} style={{ gap: 8 }}>
+      {att.days.map((d) => (
+        <View key={d.n} style={{ gap: 8 }}>
           <View style={s.dayHead}>
             <Text style={s.dayLabel}>{d.label}</Text>
             {d.today && <StatusPill label="Today" tone="ok" />}
           </View>
           <Card style={{ paddingVertical: 4 }}>
             {d.rows.map((r, i) => (
-              <View key={r.name} style={[s.attRow, i > 0 && s.attBorder]}>
+              <View key={r.key} style={[s.attRow, i > 0 && s.attBorder]}>
                 <View style={{ flex: 1, gap: 2 }}>
                   <Text style={s.name}>{r.name}</Text>
                   <Text style={s.meta}>{r.note}</Text>
@@ -574,48 +594,68 @@ export function AttendanceTab() {
         </View>
       ))}
 
-      {pending > 0 && <Text style={s.meta}>{pending} pending sync</Text>}
+      {att.history.length > 0 && (
+        <>
+          <Text style={s.dayLabel}>History</Text>
+          <Card style={{ paddingVertical: 4 }}>
+            {att.history.map((h, i) => (
+              <View key={h.id} style={[s.attRow, i > 0 && s.attBorder]}>
+                <Ionicons name={h.method === 'qr' ? 'qr-code-outline' : 'keypad-outline'} size={18} color={colors.muted} />
+                <View style={{ flex: 1, gap: 2 }}>
+                  <Text style={s.name}>{h.title}</Text>
+                  <Text style={s.meta}>{h.when}</Text>
+                </View>
+                <StatusPill label={h.synced ? 'Synced' : 'Saved'} tone={h.synced ? 'ok' : 'warn'} />
+              </View>
+            ))}
+          </Card>
+        </>
+      )}
     </View>
   );
 }
 
 /* ------------------------------ Submissions ------------------------------ */
 
-const stateTone = { 'Not eligible': 'muted', Eligible: 'ok', Released: 'ok' } as const;
+const stateTone = { 'Not eligible': 'muted', Eligible: 'info', Released: 'ok' } as const;
 
-export function SubmissionsTab({ activity, open, onCertificate }: { activity: Activity; open: FormOpener; onCertificate: () => void }) {
+export function SubmissionsTab({ detail, open, onCertificate }: { detail: ActivityDetail; open: FormOpener; onCertificate: () => void }) {
   const brand = useBrand();
-  const demo = useDemo();
-  const completed = activity.status === 'Completed';
-  const cert = certificateStatus(demo, activity);
+  const cert = detail.certificate;
+  if (!detail.registered) return <Text style={s.empty}>Register for this activity to send feedback, a reentry plan and outputs.</Text>;
 
   return (
     <View style={{ gap: 12 }}>
       <Card style={{ gap: 8 }}>
         <View style={s.between}>
           <Text style={[s.h, { color: brand.dark }]}>Submissions</Text>
-          <StatusPill label={completed ? 'Open' : 'Locked'} tone={completed ? 'ok' : 'muted'} />
+          <StatusPill label={detail.activity.status === 'Upcoming' ? 'Opens when it starts' : 'Open'} tone={detail.activity.status === 'Upcoming' ? 'muted' : 'ok'} />
         </View>
-        <ChecklistRows activity={activity} open={open} locked={!completed} />
+        <ChecklistRows detail={detail} open={open} />
       </Card>
 
-      <Card style={{ gap: 12 }}>
-        <View style={s.between}>
-          <Text style={[s.h, { color: brand.dark }]}>Certificate</Text>
-          <StatusPill label={cert.state} tone={stateTone[cert.state]} />
-        </View>
-        {cert.requirements.map((r) => (
-          <View key={r.key} style={s.statusRow}>
-            <Ionicons name={r.ok ? 'checkmark-circle' : 'ellipse-outline'} size={20} color={r.ok ? brand.primary : colors.icon} />
-            <Text style={[s.name, { flex: 1 }]}>{r.label}</Text>
-            {r.note ? <Text style={s.meta}>{r.note}</Text> : null}
+      {cert && (
+        <Card style={{ gap: 12 }}>
+          <View style={s.between}>
+            <Text style={[s.h, { color: brand.dark }]}>Certificate</Text>
+            <StatusPill label={cert.state} tone={stateTone[cert.state]} />
           </View>
-        ))}
-        {cert.state === 'Released' && <Button label="View certificate" onPress={onCertificate} />}
-      </Card>
+          {cert.requirements.map((r) => (
+            <View key={r.key} style={s.statusRow}>
+              <Ionicons name={r.ok ? 'checkmark-circle' : 'ellipse-outline'} size={20} color={r.ok ? brand.primary : colors.icon} />
+              <Text style={[s.name, { flex: 1 }]}>{r.label}</Text>
+              {r.note ? <Text style={s.meta}>{r.note}</Text> : null}
+            </View>
+          ))}
+          {!cert.over && cert.state !== 'Released' && <Text style={s.meta}>The certificate can be released after the last session.</Text>}
+          {cert.state === 'Eligible' && cert.release === 'Manual' && <Text style={s.meta}>You meet every requirement. The organization will release your certificate.</Text>}
+          {cert.state === 'Released' && <Button label="View certificate" onPress={onCertificate} />}
+        </Card>
+      )}
     </View>
   );
 }
+
 const s = StyleSheet.create({
   // One type scale for every activity tab: 15 card heading, 14 item name, 13 body, 12 detail.
   h: { fontSize: 15, fontWeight: '600', color: colors.text },
@@ -628,7 +668,7 @@ const s = StyleSheet.create({
   kicker: { fontSize: 12, fontWeight: '600', color: colors.muted },
   big: { fontSize: 20, fontWeight: '600' },
   between: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
-  statusRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  statusRow: { flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' },
   bulletRow: { flexDirection: 'row', gap: 8, alignItems: 'flex-start' },
   dot: { width: 6, height: 6, borderRadius: 3, marginTop: 7 },
   track: { height: 8, borderRadius: 4, overflow: 'hidden' },
@@ -668,5 +708,5 @@ const s = StyleSheet.create({
   attRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 12 },
   attBorder: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border },
   offlineBar: { flexDirection: 'row', alignItems: 'center', gap: 8, borderRadius: radius.sm, paddingHorizontal: 12, minHeight: 40 },
-  empty: { textAlign: 'center', color: colors.muted, marginTop: 24 },
+  empty: { textAlign: 'center', color: colors.muted, marginTop: 24, lineHeight: 20, paddingHorizontal: 16 },
 });

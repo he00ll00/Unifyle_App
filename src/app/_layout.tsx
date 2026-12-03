@@ -1,12 +1,27 @@
 import { Inter_400Regular, Inter_500Medium, Inter_600SemiBold, Inter_700Bold, useFonts } from '@expo-google-fonts/inter';
-import { Stack } from 'expo-router';
+import { router, Stack, useSegments } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
+import { useEffect } from 'react';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { HeaderBack } from '@/components/HeaderBack';
 import { KeyboardProvider } from '@/components/keyboard';
-import { AppStoreProvider } from '@/store/AppStore';
+import { AppStoreProvider, useStore } from '@/store/AppStore';
 import { SettingsProvider } from '@/store/Settings';
 import { colors } from '@/theme';
+
+/** Screens anyone can see. Everything else needs a signed-in participant. */
+const PUBLIC = new Set(['', 'index', 'login', 'signup']);
+
+/** Sends a signed-out person (or one whose session ended) back to sign in. */
+function AuthGate() {
+  const { status } = useStore();
+  const segments = useSegments();
+  const first = segments[0] ?? '';
+  useEffect(() => {
+    if (status === 'signedOut' && !PUBLIC.has(first)) router.replace('/login');
+  }, [status, first]);
+  return null;
+}
 
 export default function RootLayout() {
   // Every screen uses Inter, so wait for it before drawing anything.
@@ -19,6 +34,7 @@ export default function RootLayout() {
       <AppStoreProvider>
       <SettingsProvider>
         <StatusBar style="dark" />
+        <AuthGate />
         <Stack
           screenOptions={{
             headerShadowVisible: false,

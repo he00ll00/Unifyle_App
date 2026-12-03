@@ -1,167 +1,229 @@
 import { Ionicons } from '@expo/vector-icons';
-import { router, Stack, useLocalSearchParams } from 'expo-router';
-import { useRef, useState } from 'react';
-import { FlatList, ScrollView, StyleSheet, View } from 'react-native';
+import { Stack, useFocusEffect, useLocalSearchParams } from 'expo-router';
+import { useCallback, useRef, useState } from 'react';
+import { ActivityIndicator, FlatList, ScrollView, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { BottomSheet } from '@/components/bits';
 import { KeyboardStickyView } from '@/components/keyboard';
 import { Text, TextInput } from '@/components/Text';
-import { PressableScale } from '@/components/ui';
-import { activitiesOf, Activity, isRegistered } from '@/data/mock';
-import { ChatMessage, MESSAGE_LIMIT, useStore } from '@/store/AppStore';
-import { useDemo } from '@/store/demo';
-import { Brand, colors, makeBrand } from '@/theme';
+import { Button, PressableScale } from '@/components/ui';
+import { api, errorText } from '@/lib/api';
+import { paths, reload, useResource } from '@/lib/resource';
+import type { ChatGroup, ChatThread } from '@/lib/types';
+import { MESSAGE_LIMIT, useStore } from '@/store/AppStore';
+import { colors, makeBrand } from '@/theme';
 
+const ICON = { 'Agency-wide group': 'people-outline', 'Activity group': 'calendar-outline', 'Direct message': 'person-outline' } as const;
+const POLL_MS = 5000;
+
+/**
+ * An organization's chats: the agency-wide group, one group per activity the participant registered for,
+ * and direct conversations with the organization. Same data as the console's Messaging page.
+ */
 export default function GroupChat() {
-  const { agencyId } = useLocalSearchParams<{ agencyId: string }>();
-  const { agencies, hydrated, online, messages, saveMessage } = useStore();
-  const { joined } = useDemo();
+  const { agencyId, group, activity } = useLocalSearchParams<{ agencyId: string; group?: string; activity?: string }>();
+  const { agencies, hydrated, online } = useStore();
   const agency = agencies.find((a) => a.id === agencyId);
+  const listPath = paths.messaging(agencyId);
+  const list = useResource<{ groups: ChatGroup[] }>(agency ? listPath : null);
+  const [picked, setPicked] = useState<number | null>(group ? Number(group) : null);
+  const [choosing, setChoosing] = useState(false);
+  const [contactError, setContactError] = useState<string | null>(null);
 
   if (!hydrated) return null;
-  if (!agency) {
-    return <Text style={s.unavailable}>This group chat is unavailable.</Text>;
-  }
+  if (!agency) return <Text style={s.unavailable}>This chat is unavailable.</Text>;
 
   const brand = makeBrand(agency.brand);
-  const activities = activitiesOf(agency.id);
+  const groups = list.data?.groups ?? [];
+  const current =
+    groups.find((g) => g.id === picked) ??
+    (activity ? groups.find((g) => String(g.activityId) === activity) : undefined) ??
+    groups.find((g) => g.type === 'Agency-wide group') ??
+    groups[0];
+
+  const contact = async () => {
+    setContactError(null);
+    try {
+      const res = await api.post<{ created: number; groups: ChatGroup[] }>(`${listPath}/contact`);
+      setPicked(res.created);
+      setChoosing(false);
+      reload(listPath);
+    } catch (e) {
+      setContactError(errorText(e));
+    }
+  };
+
   return (
     <>
-      <Stack.Screen options={{
-        title: `${agency.short} group chat`,
-        headerTitleStyle: { color: brand.dark, fontSize: 16, fontFamily: 'Inter_600SemiBold' },
-      }} />
-      <Conversation
-        key={agency.id}
-        title={agency.name}
-        brand={brand}
-        online={online}
-        messages={messages.filter((m) => m.agencyId === agency.id)}
-        activities={activities.filter((activity) => isRegistered(activity, joined))}
-        activityTitles={new Map(activities.map((activity) => [activity.id, activity.title]))}
-        onSend={(text) => saveMessage(agency.id, text)}
+      <Stack.Screen
+        options={{
+          title: `${agency.short} messages`,
+          headerTitleStyle: { color: brand.dark, fontSize: 16, fontFamily: 'Inter_600SemiBold' },
+        }}
       />
+      <View style={s.screen}>
+        <View style={s.identity}>
+          <View style={[s.icon, { backgroundColor: brand.soft }]}>
+            <Ionicons name={current ? ICON[current.type] : 'chatbubbles-outline'} size={22} color={brand.dark} />
+          </View>
+          <View style={s.identityCopy}>
+            <Text accessibilityRole="header" style={[s.title, { color: brand.dark }]} numberOfLines={2}>
+              {current?.name ?? agency.name}
+            </Text>
+            <Text style={s.meta}>{current ? `${current.type} · ${current.members} member${current.members === 1 ? '' : 's'}` : 'Messages'}</Text>
+          </View>
+          <PressableScale accessibilityRole="button" accessibilityLabel="All chats" onPress={() => setChoosing(true)} style={s.switchButton}>
+            <Ionicons name="albums-outline" size={18} color={brand.dark} />
+            <Text style={[s.switchLabel, { color: brand.dark }]}>Chats{groups.some((g) => g.unread && g.id !== current?.id) ? ' •' : ''}</Text>
+          </PressableScale>
+        </View>
+
+        {list.loading ? (
+          <ActivityIndicator color={brand.primary} style={{ marginTop: 32 }} />
+        ) : !current ? (
+          <View style={s.emptyBox}>
+            <Text style={s.empty}>{list.error ?? `${agency.short} has no group chats for you yet.`}</Text>
+            <Button label="Message the organization" onPress={contact} />
+            {contactError && <Text style={s.error}>{contactError}</Text>}
+          </View>
+        ) : (
+          <Conversation key={current.id} agencyId={agencyId} group={current} brandDark={brand.dark} brandSoft={brand.soft} online={online} onSent={() => reload(listPath)} />
+        )}
+
+        <BottomSheet visible={choosing} title={`${agency.short} chats`} onClose={() => setChoosing(false)}>
+          <ScrollView style={s.groupList}>
+            {groups.map((g) => (
+              <PressableScale
+                key={g.id}
+                accessibilityRole="button"
+                onPress={() => {
+                  setPicked(g.id);
+                  setChoosing(false);
+                }}
+                style={[s.groupRow, g.id === current?.id && { backgroundColor: brand.soft }]}
+              >
+                <Ionicons name={ICON[g.type]} size={18} color={brand.dark} />
+                <View style={{ flex: 1 }}>
+                  <Text style={[s.groupTitle, { color: brand.dark }]} numberOfLines={1}>
+                    {g.name}
+                  </Text>
+                  <Text style={s.meta} numberOfLines={1}>
+                    {g.last ? `${g.last.text} · ${g.last.time}` : g.type}
+                  </Text>
+                </View>
+                {g.unread > 0 && (
+                  <View style={[s.count, { backgroundColor: brand.dark }]}>
+                    <Text style={s.countText}>{g.unread}</Text>
+                  </View>
+                )}
+              </PressableScale>
+            ))}
+          </ScrollView>
+          <Button label="Message the organization" variant="soft" onPress={contact} />
+          {contactError && <Text style={s.error}>{contactError}</Text>}
+        </BottomSheet>
+      </View>
     </>
   );
 }
 
-function Conversation({ title, brand, online, messages, activities, activityTitles, onSend }: {
-  title: string;
-  brand: Brand;
+function Conversation({ agencyId, group, brandDark, brandSoft, online, onSent }: {
+  agencyId: string;
+  group: ChatGroup;
+  brandDark: string;
+  brandSoft: string;
   online: boolean;
-  messages: ChatMessage[];
-  activities: Activity[];
-  activityTitles: ReadonlyMap<string, string>;
-  onSend: (text: string) => boolean;
+  onSent: () => void;
 }) {
   const { bottom } = useSafeAreaInsets();
-  const list = useRef<FlatList<ChatMessage>>(null);
+  const path = paths.thread(agencyId, group.id);
+  const thread = useResource<ChatThread>(path);
+  const listRef = useRef<FlatList<ChatThread['messages'][number]>>(null);
   const [draft, setDraft] = useState('');
-  const [saveError, setSaveError] = useState(false);
-  const [showActivities, setShowActivities] = useState(false);
-  const canSend = online && draft.trim().length > 0;
+  const [error, setError] = useState<string | null>(null);
+  const [sending, setSending] = useState(false);
+  const messages = thread.data?.messages ?? [];
+  const canPost = thread.data?.canPost !== false;
+  const canSend = online && canPost && draft.trim().length > 0 && !sending;
 
-  function send() {
+  // new messages from others show up while the chat is open
+  useFocusEffect(
+    useCallback(() => {
+      const t = setInterval(() => reload(path), POLL_MS);
+      return () => clearInterval(t);
+    }, [path]),
+  );
+
+  async function send() {
     if (!canSend) return;
-    const saved = onSend(draft);
-    setSaveError(!saved);
-    if (saved) setDraft('');
+    setSending(true);
+    setError(null);
+    try {
+      await api.post(`${path}/messages`, { text: draft.trim() });
+      setDraft('');
+      await reload(path);
+      onSent();
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setSending(false);
+    }
   }
 
   return (
-    <View style={s.screen}>
-      <View style={s.identity}>
-        <View style={[s.icon, { backgroundColor: brand.soft }]}>
-          <Ionicons name="people-outline" size={22} color={brand.dark} />
-        </View>
-        <View style={s.identityCopy}>
-          <Text accessibilityRole="header" style={[s.title, { color: brand.dark }]}>{title}</Text>
-          <Text style={s.meta}>Organization group</Text>
-        </View>
-        {activities.length > 0 && (
-          <PressableScale
-            accessibilityRole="button"
-            accessibilityLabel="View group activities"
-            onPress={() => setShowActivities(true)}
-            style={s.activitiesButton}
-          >
-            <Ionicons name="calendar-outline" size={17} color={brand.dark} />
-            <Text style={[s.activitiesLabel, { color: brand.dark }]}>Activities</Text>
-          </PressableScale>
-        )}
-      </View>
+    <View style={{ flex: 1 }}>
       <Text style={s.notice} accessibilityLiveRegion="polite">
-        {online ? 'Preview · Messages stay on this device.' : 'You’re offline. Reconnect to send a message.'}
+        {!online ? 'You’re offline. Reconnect to send a message.' : !canPost ? (group.adminsOnly ? 'Only group admins can post here.' : 'Posting is turned off for you in this group.') : 'Messages are seen by everyone in this chat.'}
       </Text>
 
       <FlatList
-        ref={list}
+        ref={listRef}
         data={messages}
-        keyExtractor={(message, index) => `${message.sentAt}-${index}`}
+        keyExtractor={(m) => String(m.id)}
         keyboardShouldPersistTaps="handled"
         contentContainerStyle={s.history}
         onContentSizeChange={() => {
-          if (messages.length > 0) list.current?.scrollToEnd({ animated: false });
+          if (messages.length > 0) listRef.current?.scrollToEnd({ animated: false });
         }}
-        ListEmptyComponent={<Text style={s.empty}>No messages yet.</Text>}
-        renderItem={({ item }) => (
-          <View style={[s.bubble, { backgroundColor: brand.soft }]}>
-            {item.activityId && (
-              <Text style={[s.activitiesLabel, { color: brand.dark }]}>
-                {activityTitles.get(item.activityId) ?? 'Previous activity'}
-              </Text>
-            )}
-            <Text style={s.body}>{item.text}</Text>
-            <Text style={s.timestamp}>{new Date(item.sentAt).toLocaleString(undefined, {
-              month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit',
-            })}</Text>
-          </View>
-        )}
+        ListEmptyComponent={thread.loading ? <ActivityIndicator color={brandDark} style={{ marginTop: 24 }} /> : <Text style={s.empty}>{thread.error ?? 'No messages yet. Say hello.'}</Text>}
+        renderItem={({ item, index }) => {
+          const newDay = index === 0 || messages[index - 1].day !== item.day;
+          return (
+            <View style={{ gap: 6 }}>
+              {newDay && <Text style={s.day}>{item.day}</Text>}
+              <View style={[s.bubble, item.mine ? [s.mine, { backgroundColor: brandSoft }] : s.theirs]}>
+                {!item.mine && <Text style={[s.who, { color: brandDark }]}>{item.who}</Text>}
+                <Text style={s.body}>{item.text}</Text>
+                <Text style={s.timestamp}>{item.time}</Text>
+              </View>
+            </View>
+          );
+        }}
       />
 
       <KeyboardStickyView style={s.footer}>
-        {saveError && <Text accessibilityLiveRegion="polite" style={s.error}>Couldn’t save your message. Try again.</Text>}
+        {error && (
+          <Text accessibilityLiveRegion="polite" style={s.error}>
+            {error}
+          </Text>
+        )}
         <View style={[s.composer, { paddingBottom: Math.max(10, bottom) }]}>
           <TextInput
             accessibilityLabel="Message"
-            placeholder="Type a message"
+            placeholder={canPost ? 'Type a message' : 'You can’t post here'}
             placeholderTextColor={colors.muted}
+            editable={canPost}
             multiline
             maxLength={MESSAGE_LIMIT}
             value={draft}
             onChangeText={setDraft}
             style={s.input}
           />
-          <PressableScale
-            accessibilityRole="button"
-            accessibilityLabel="Send message"
-            disabled={!canSend}
-            onPress={send}
-            style={[s.send, { backgroundColor: canSend ? brand.dark : colors.border }]}
-          >
-            <Ionicons name="send" size={18} color={canSend ? '#fff' : colors.muted} />
+          <PressableScale accessibilityRole="button" accessibilityLabel="Send message" disabled={!canSend} onPress={send} style={[s.send, { backgroundColor: canSend ? brandDark : colors.border }]}>
+            {sending ? <ActivityIndicator color="#fff" /> : <Ionicons name="send" size={18} color={canSend ? '#fff' : colors.muted} />}
           </PressableScale>
         </View>
       </KeyboardStickyView>
-
-      <BottomSheet visible={showActivities} title="Group activities" onClose={() => setShowActivities(false)}>
-        <ScrollView style={s.activityList}>
-          {activities.map((activity) => (
-            <PressableScale
-              key={activity.id}
-              accessibilityRole="button"
-              onPress={() => {
-                setShowActivities(false);
-                router.push({ pathname: '/org/[agencyId]/activity/[id]', params: { agencyId: activity.agencyId, id: activity.id } });
-              }}
-              style={s.activityRow}
-            >
-              <Text style={[s.activityTitle, { color: brand.dark }]}>{activity.title}</Text>
-              <Ionicons name="chevron-forward" size={16} color={colors.icon} />
-            </PressableScale>
-          ))}
-        </ScrollView>
-      </BottomSheet>
     </View>
   );
 }
@@ -174,15 +236,22 @@ const s = StyleSheet.create({
   identityCopy: { flex: 1, gap: 3 },
   title: { fontSize: 16, fontWeight: '700' },
   meta: { fontSize: 13, color: colors.muted },
-  activitiesButton: { minHeight: 44, alignItems: 'center', justifyContent: 'center', gap: 3 },
-  activitiesLabel: { fontSize: 12, fontWeight: '600' },
-  activityList: { maxHeight: 300 },
-  activityRow: { minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 8 },
-  activityTitle: { flex: 1, fontSize: 14, fontWeight: '600' },
+  switchButton: { minHeight: 44, minWidth: 52, alignItems: 'center', justifyContent: 'center', gap: 3 },
+  switchLabel: { fontSize: 12, fontWeight: '600' },
+  groupList: { maxHeight: 340 },
+  groupRow: { minHeight: 56, flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 8, paddingHorizontal: 8, borderRadius: 12 },
+  groupTitle: { fontSize: 14, fontWeight: '600' },
+  count: { minWidth: 20, height: 20, borderRadius: 10, paddingHorizontal: 5, alignItems: 'center', justifyContent: 'center' },
+  countText: { color: '#fff', fontSize: 11, fontWeight: '700' },
   notice: { paddingHorizontal: 16, paddingVertical: 8, fontSize: 13, color: colors.muted, textAlign: 'center' },
   history: { flexGrow: 1, padding: 16, gap: 10 },
-  empty: { paddingVertical: 28, fontSize: 14, color: colors.muted, textAlign: 'center' },
-  bubble: { alignSelf: 'flex-end', maxWidth: '85%', borderRadius: 16, paddingHorizontal: 14, paddingVertical: 10, gap: 5 },
+  emptyBox: { padding: 24, gap: 14 },
+  empty: { paddingVertical: 28, fontSize: 14, color: colors.muted, textAlign: 'center', lineHeight: 20 },
+  day: { alignSelf: 'center', fontSize: 12, color: colors.muted, marginVertical: 4 },
+  bubble: { maxWidth: '85%', borderRadius: 16, paddingHorizontal: 14, paddingVertical: 10, gap: 4 },
+  mine: { alignSelf: 'flex-end' },
+  theirs: { alignSelf: 'flex-start', backgroundColor: '#fff' },
+  who: { fontSize: 12, fontWeight: '700' },
   body: { color: colors.text, fontSize: 15, lineHeight: 21 },
   timestamp: { color: colors.muted, fontSize: 11, textAlign: 'right' },
   footer: { backgroundColor: '#fff', borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border },

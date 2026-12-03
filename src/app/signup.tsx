@@ -7,6 +7,8 @@ import { AuthField, ChoiceList, PickerField, PickOption, StepScreen } from '@/co
 import { Logo } from '@/components/Logo';
 import { Text } from '@/components/Text';
 import { Button } from '@/components/ui';
+import { errorText } from '@/lib/api';
+import { useStore } from '@/store/AppStore';
 import { colors } from '@/theme';
 
 /**
@@ -15,8 +17,8 @@ import { colors } from '@/theme';
  * province, municipality). Category and affiliation are not asked here: they come from the
  * invitation code when the participant joins an agency.
  *
- * Front end only for now. Answers (never the password) are saved on the phone, so someone who is
- * interrupted can come back and carry on.
+ * The account is created on the server (POST /api/mobile/register), which also signs the person in.
+ * Answers (never the password) are saved on the phone, so someone who is interrupted can come back and carry on.
  */
 
 type Form = {
@@ -93,6 +95,8 @@ export default function Signup() {
   const [creating, setCreating] = useState(false);
   const [ready, setReady] = useState(false);
   const [needPassword, setNeedPassword] = useState(false);   // resumed after the password step: it was never saved
+  const [createError, setCreateError] = useState<string | null>(null);
+  const { signUp } = useStore();
   const stepRef = useRef(0);   // the current step, for the Android back button handler
   useEffect(() => {
     stepRef.current = step;
@@ -170,10 +174,34 @@ export default function Signup() {
 
   const create = async () => {
     setCreating(true);
-    await new Promise((r) => setTimeout(r, 900));   // stands in for the server
-    AsyncStorage.removeItem(DRAFT_KEY).catch(() => {});
-    setCreating(false);
-    go(DONE);
+    setCreateError(null);
+    const date = toDate(form);
+    try {
+      await signUp({
+        firstName: form.firstName.trim(),
+        middleName: form.middleName.trim(),
+        lastName: form.lastName.trim(),
+        email: form.email.trim().toLowerCase(),
+        password: form.password,
+        contact: form.contact.replace(/[\s-]/g, ''),
+        sex: form.sex,
+        birthDate: date ? `${form.year}-${form.month.padStart(2, '0')}-${form.day.padStart(2, '0')}` : '',
+        province: form.province.trim(),
+        municipality: form.municipality.trim(),
+      });
+      AsyncStorage.removeItem(DRAFT_KEY).catch(() => {});
+      go(DONE);
+    } catch (e) {
+      const message = errorText(e);
+      setCreateError(message);
+      // an email that is taken is fixed on the email step
+      if (/email/i.test(message)) {
+        setErrors({ email: message });
+        go(2);
+      }
+    } finally {
+      setCreating(false);
+    }
   };
 
   if (!ready) return <View style={{ flex: 1, backgroundColor: '#fff' }} />;
@@ -231,12 +259,15 @@ export default function Signup() {
   /* ---------- steps 1 to 6 ---------- */
   const isReview = step === TOTAL;
   const footer = (
+    <>
+    {isReview && createError ? <Text style={s.createError}>{createError}</Text> : null}
     <Button
       label={isReview ? (creating ? 'Creating your account…' : 'Create my account') : 'Continue'}
       size="lg"
       disabled={creating}
       onPress={isReview ? create : next}
     />
+    </>
   );
 
   return (
@@ -354,6 +385,7 @@ function Review({ form, onChange }: { form: Form; onChange: (step: number) => vo
 }
 
 const s = StyleSheet.create({
+  createError: { fontSize: 14, lineHeight: 20, color: colors.danger, textAlign: 'center', marginBottom: 10 },
   panel: { backgroundColor: colors.bg, borderRadius: 16, padding: 18, gap: 14 },
   panelTitle: { fontSize: 17, fontWeight: '600', color: colors.text },
   bullet: { flexDirection: 'row', alignItems: 'center', gap: 12 },

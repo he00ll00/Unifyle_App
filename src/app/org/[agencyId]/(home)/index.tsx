@@ -1,15 +1,15 @@
 import { Ionicons } from '@expo/vector-icons';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useState } from 'react';
-import { FlatList, ScrollView, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, FlatList, ScrollView, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useBrand } from '@/components/Brand';
 import { ActivityCard } from '@/components/cards';
 import { Text } from '@/components/Text';
 import { Button, Chip, PressableScale } from '@/components/ui';
-import { Activity, activitiesOf, agencies as sampleAgencies, isRegistered } from '@/data/mock';
+import { paths, useResource } from '@/lib/resource';
+import type { Activity, AgencyPage } from '@/lib/types';
 import { useStore } from '@/store/AppStore';
-import { useDemo } from '@/store/demo';
 import { colors } from '@/theme';
 
 const FILTERS = ['All', 'Ongoing', 'Upcoming', 'Completed'] as const;
@@ -21,13 +21,17 @@ const FILTERS = ['All', 'Ongoing', 'Upcoming', 'Completed'] as const;
 export default function MyActivities() {
   const { agencyId } = useLocalSearchParams<{ agencyId: string }>();
   const { agencies } = useStore();
-  const agency = agencies.find((a) => a.id === agencyId) ?? sampleAgencies[0];
+  const agency = agencies.find((a) => a.id === agencyId)!;
   const brand = useBrand();
-  const demo = useDemo();
   const insets = useSafeAreaInsets();
   const [filter, setFilter] = useState<(typeof FILTERS)[number]>('All');
+  const page = useResource<AgencyPage>(paths.agency(agencyId));
 
-  const mine = activitiesOf(agency.id).filter((a) => isRegistered(a, demo.joined));
+  // Ongoing first, then upcoming (soonest first), then completed (latest first)
+  const rank = { Ongoing: 0, Upcoming: 1, Completed: 2 } as const;
+  const mine = (page.data?.activities ?? [])
+    .filter((a) => a.registered)
+    .sort((a, b) => rank[a.status] - rank[b.status] || (a.status === 'Completed' ? b.start.localeCompare(a.start) : a.start.localeCompare(b.start)));
   const data = mine.filter((a) => filter === 'All' || a.status === filter);
   const next: Activity | undefined = mine.find((a) => a.status === 'Ongoing') ?? mine.find((a) => a.status === 'Upcoming');
 
@@ -86,8 +90,17 @@ export default function MyActivities() {
       keyExtractor={(a) => a.id}
       ListHeaderComponent={header}
       contentContainerStyle={{ paddingBottom: 28 }}
+      refreshing={page.refreshing}
+      onRefresh={page.refresh}
       ListEmptyComponent={
-        mine.length === 0 ? (
+        page.loading ? (
+          <ActivityIndicator color={brand.primary} style={{ marginTop: 48 }} />
+        ) : page.error && !page.data ? (
+          <View style={s.empty}>
+            <Text style={s.emptyText}>{page.error}</Text>
+            <Button label="Try again" variant="soft" onPress={page.refresh} style={{ alignSelf: 'stretch', marginTop: 8 }} />
+          </View>
+        ) : mine.length === 0 ? (
           <View style={s.empty}>
             <View style={[s.emptyIcon, { backgroundColor: brand.soft }]}>
               <Ionicons name="calendar-outline" size={30} color={brand.primary} />

@@ -14,12 +14,13 @@ export const initialsOf = (name: string) =>
 
 /** The participant's round profile picture, or their initials when they have not set a photo. */
 export function Avatar({ name, size = 40, style }: { name: string; size?: number; style?: StyleProp<ViewStyle> }) {
-  const { avatarUri } = useStore();
+  const { avatarUri, avatarHeaders } = useStore();
   const round = { width: size, height: size, borderRadius: size / 2 };
   return (
     <View style={[s.base, round, style]} accessibilityLabel={`${name} profile picture`}>
       {avatarUri ? (
-        <Image source={{ uri: avatarUri }} style={round} />
+        // the photo is served to the signed-in participant only, so the request carries the token
+        <Image source={{ uri: avatarUri, headers: avatarHeaders }} style={round} />
       ) : (
         <Text style={[s.initials, { fontSize: Math.round(size * 0.36) }]}>{initialsOf(name)}</Text>
       )}

@@ -1,42 +1,50 @@
 import { Ionicons } from '@expo/vector-icons';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useState } from 'react';
-import { ScrollView, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
 import { useBrand } from '@/components/Brand';
-import { ChecklistRows, FormOpener, useSubmissionForms } from '@/components/forms';
+import { StatusPill } from '@/components/bits';
+import { CertificateTarget, CertificateView } from '@/components/CertificateView';
+import { FormOpener, SummaryRows, useSubmissionForms } from '@/components/forms';
 import { useToast } from '@/components/sheets';
 import { Text } from '@/components/Text';
 import { Button, Card, PressableScale, Segmented } from '@/components/ui';
-import { Activity, activitiesOf, agencies as sampleAgencies } from '@/data/mock';
-import { useStore } from '@/store/AppStore';
-import { certificateStatus, CertificateState, useDemo } from '@/store/demo';
-import { StatusPill } from '@/components/bits';
-import { CertificateView } from '@/components/CertificateView';
+import { paths, useResource } from '@/lib/resource';
+import type { SubmissionItem } from '@/lib/types';
 import { colors, radius } from '@/theme';
 
-const TABS = ['Plans', 'Certificates'] as const;
+const TABS = ['To-do', 'Certificates'] as const;
 
-/** Plans & certs: front end only. The buttons open sample forms and the status updates as you submit. */
+/** What the participant still has to send for each activity, and their certificates, in this organization. */
 export default function Plans() {
   const { agencyId } = useLocalSearchParams<{ agencyId: string }>();
-  const { agencies } = useStore();
   const { notify, toast } = useToast();
-  const agency = agencies.find((a) => a.id === agencyId) ?? sampleAgencies[0];
   const brand = useBrand();
-  const [tab, setTab] = useState<(typeof TABS)[number]>('Plans');
-  const [viewing, setViewing] = useState<Activity | null>(null);
-  const list = activitiesOf(agency.id).filter((a) => a.status !== 'Upcoming').slice(0, 3);
-  // The forms (and their activity dropdown) only offer activities that are completed.
-  const { open, node } = useSubmissionForms(list.filter((a) => a.status === 'Completed'), notify);
+  const [tab, setTab] = useState<(typeof TABS)[number]>('To-do');
+  const [viewing, setViewing] = useState<CertificateTarget | null>(null);
+  const res = useResource<{ items: SubmissionItem[] }>(paths.submissions(agencyId));
+  const items = res.data?.items ?? [];
+  const forms = useSubmissionForms(notify);
 
   return (
     <View style={{ flex: 1, backgroundColor: colors.bg }}>
-      <ScrollView contentContainerStyle={{ padding: 16, gap: 14, paddingBottom: 40 }}>
+      <ScrollView
+        contentContainerStyle={{ padding: 16, gap: 14, paddingBottom: 40 }}
+        refreshControl={<RefreshControl refreshing={res.refreshing} onRefresh={res.refresh} tintColor={brand.primary} />}
+      >
         <Segmented options={TABS} value={tab} onChange={setTab} />
 
-        {list.length === 0 && <Text style={styles.empty}>Nothing here yet</Text>}
+        {res.loading && <ActivityIndicator color={brand.primary} style={{ marginTop: 24 }} />}
+        {!res.loading && res.error && !res.data && (
+          <View style={{ gap: 10 }}>
+            <Text style={styles.empty}>{res.error}</Text>
+            <Button label="Try again" variant="soft" onPress={res.refresh} />
+          </View>
+        )}
+        {res.data && items.length === 0 && <Text style={styles.empty}>Register for an activity and your to-do list appears here.</Text>}
 
-        {list.map((a) => {
+        {items.map((item) => {
+          const a = item.activity;
           return (
             <View key={a.id} style={{ gap: 8 }}>
               <View>
@@ -46,18 +54,16 @@ export default function Plans() {
                 <Text style={[styles.title, { color: brand.dark }]}>{a.title}</Text>
               </View>
 
-              {tab === 'Plans' ? (
+              {tab === 'To-do' ? (
                 <Card style={{ paddingVertical: 4 }}>
-                  <ChecklistRows activity={a} open={open} locked={a.status !== 'Completed'} />
+                  <SummaryRows item={item} open={forms.open} />
                 </Card>
               ) : (
                 <CertCard
-                  activity={a}
-                  open={open}
-                  onCertificate={() => setViewing(a)}
-                  onView={() =>
-                    router.navigate({ pathname: '/org/[agencyId]/activity/[id]', params: { agencyId: agency.id, id: a.id } })
-                  }
+                  item={item}
+                  open={forms.open}
+                  onCertificate={() => item.certificate.info && setViewing({ activity: a, info: item.certificate.info })}
+                  onView={() => router.navigate({ pathname: '/org/[agencyId]/activity/[id]', params: { agencyId, id: a.id } })}
                 />
               )}
             </View>
@@ -65,31 +71,14 @@ export default function Plans() {
         })}
       </ScrollView>
 
-      <CertificateView
-        activity={viewing}
-        onClose={() => setViewing(null)}
-        onDownload={() => {
-          setViewing(null);
-          notify('Certificate saved to your device (sample)');
-        }}
-      />
-      {node}
+      <CertificateView target={viewing} onClose={() => setViewing(null)} notify={notify} />
+      {forms.node}
       {toast}
     </View>
   );
 }
 
-function Step({
-  label,
-  ok,
-  note,
-  onPress,
-}: {
-  label: string;
-  ok?: boolean;
-  note?: string;
-  onPress?: () => void;
-}) {
+function Step({ label, ok, note, onPress }: { label: string; ok?: boolean; note?: string; onPress?: () => void }) {
   const brand = useBrand();
   return (
     <PressableScale scaleTo={0.98} disabled={!onPress} onPress={onPress} style={styles.step}>
@@ -106,47 +95,40 @@ function Step({
 const stateTone = { 'Not eligible': 'muted', Eligible: 'info', Released: 'ok' } as const;
 const FORM_FOR: Record<string, 'feedback' | 'reentry' | 'outputs' | undefined> = { feedback: 'feedback', reentry: 'reentry', output: 'outputs' };
 
-function CertCard({ activity, open, onView, onCertificate }: { activity: Activity; open: FormOpener; onView: () => void; onCertificate: () => void }) {
+function CertCard({ item, open, onView, onCertificate }: { item: SubmissionItem; open: FormOpener; onView: () => void; onCertificate: () => void }) {
   const brand = useBrand();
-  const demo = useDemo();
-  const done = activity.status === 'Completed';
-  const cert = certificateStatus(demo, activity);
-  const state: CertificateState = cert.state;
+  const cert = item.certificate;
+  const started = item.activity.status !== 'Upcoming';
 
   return (
     <Card style={{ gap: 10 }}>
       <View style={styles.certHead}>
         <Text style={[styles.name, { color: brand.dark }]}>Certificate</Text>
-        <StatusPill label={state} tone={stateTone[state]} />
+        <StatusPill label={cert.state} tone={stateTone[cert.state]} />
       </View>
       {cert.requirements.map((r) => {
         const form = FORM_FOR[r.key];
-        return (
-          <Step
-            key={r.key}
-            label={r.label}
-            ok={r.ok}
-            note={!done && form ? undefined : r.note}
-            onPress={done && form ? () => open[form](activity.id) : undefined}
-          />
-        );
+        return <Step key={r.key} label={r.label} ok={r.ok} note={r.note} onPress={started && form && cert.state !== 'Released' ? () => open[form](item.activity.id) : undefined} />;
       })}
-      {state === 'Released' && <Button label="View certificate" onPress={onCertificate} />}
-      <PressableScale accessibilityRole="button" onPress={onView} style={{ alignSelf: 'flex-start' }}>
+      {cert.state === 'Released' && cert.info && <Text style={styles.meta}>Certificate no. {cert.info.number} · Released {cert.info.releasedOn}</Text>}
+      {cert.state === 'Eligible' && cert.release === 'Manual' && <Text style={styles.meta}>You meet every requirement. The organization will release your certificate.</Text>}
+      {!cert.over && cert.state !== 'Released' && <Text style={styles.meta}>Certificates are released after the last session.</Text>}
+      {cert.state === 'Released' && <Button label="View certificate" onPress={onCertificate} />}
+      <PressableScale accessibilityRole="button" onPress={onView} style={{ alignSelf: 'flex-start', minHeight: 36, justifyContent: 'center' }}>
         <Text style={[styles.link, { color: brand.primary }]}>View activity</Text>
       </PressableScale>
     </Card>
   );
 }
+
 const styles = StyleSheet.create({
   kicker: { fontSize: 12, fontWeight: '600' },
   title: { fontSize: 15, fontWeight: '600', color: colors.text, lineHeight: 21 },
   name: { fontSize: 14, fontWeight: '600', color: colors.text },
-  meta: { fontSize: 12, color: colors.muted },
+  meta: { fontSize: 12, color: colors.muted, lineHeight: 17 },
   certHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  step: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  step: { flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 40 },
   note: { borderRadius: radius.sm, padding: 10 },
-  noteText: { fontSize: 12, textAlign: 'center' },
   link: { fontSize: 14, fontWeight: '700' },
-  empty: { textAlign: 'center', color: colors.muted, marginTop: 32 },
+  empty: { textAlign: 'center', color: colors.muted, marginTop: 32, lineHeight: 20 },
 });
