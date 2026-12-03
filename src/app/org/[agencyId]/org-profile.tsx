@@ -145,10 +145,6 @@ export default function OrgPage() {
               </Text>
             </View>
           </PressableScale>
-          <PressableScale accessibilityRole="button" accessibilityState={{ selected: subscribed }} scaleTo={0.96} onPress={toggleSubscribe} style={[s.sub, subscribed ? s.subOn : { backgroundColor: brand.primary }]}>
-            {subscribed ? <BellRing size={18} color={brand.primary} /> : <Bell size={18} color="#fff" />}
-            <Text style={[s.subText, { color: subscribed ? brand.primary : '#fff' }]}>{subscribed ? 'Subscribed' : 'Subscribe'}</Text>
-          </PressableScale>
         </View>
 
         <Text style={[s.name, { color: brand.dark }]} accessibilityRole="header">
@@ -165,6 +161,10 @@ export default function OrgPage() {
             <Text style={s.metaText}>{agency.region}</Text>
           </View>
         </View>
+        <PressableScale accessibilityRole="button" accessibilityState={{ selected: subscribed }} scaleTo={0.98} onPress={toggleSubscribe} style={[s.sub, { backgroundColor: subscribed ? brand.soft : brand.primary }]}>
+          {subscribed ? <BellRing size={18} color={brand.primary} /> : <Bell size={18} color="#fff" />}
+          <Text style={[s.subText, { color: subscribed ? brand.primary : '#fff' }]}>{subscribed ? 'Subscribed' : 'Subscribe'}</Text>
+        </PressableScale>
       </View>
 
       {/* Three numbers, divided by thin lines */}
@@ -181,11 +181,12 @@ export default function OrgPage() {
         ))}
       </View>
 
-      {/* Pills, left-aligned */}
+      {/* Underline tabs, as in the web's participant preview, sharing the width evenly */}
       <View style={s.tabs} accessibilityRole="tablist">
         {TABS.map((t) => (
-          <PressableScale key={t} scaleTo={0.96} accessibilityRole="tab" accessibilityState={{ selected: tab === t }} onPress={() => setTab(t)} style={[s.tab, tab === t && { backgroundColor: brand.primary, borderColor: brand.primary }]}>
-            <Text style={[s.tabText, tab === t && { color: '#fff', fontWeight: '600' }]}>{t}</Text>
+          <PressableScale key={t} scaleTo={0.96} accessibilityRole="tab" accessibilityState={{ selected: tab === t }} onPress={() => setTab(t)} style={s.tab}>
+            <Text style={[s.tabText, tab === t && { color: brand.dark, fontWeight: '600' }]}>{t}</Text>
+            <View style={[s.tabLine, tab === t && { backgroundColor: brand.primary }]} />
           </PressableScale>
         ))}
       </View>
@@ -354,12 +355,11 @@ const s = StyleSheet.create({
   heroActions: { flexDirection: 'row', gap: 10 },
   heroBtn: { width: 40, height: 40, borderRadius: 20, backgroundColor: 'rgba(255,255,255,0.2)', alignItems: 'center', justifyContent: 'center' },
   sheet: { backgroundColor: '#fff', marginTop: -28, borderTopLeftRadius: 28, borderTopRightRadius: 28, paddingHorizontal: 20, paddingBottom: 18, gap: 4 },
-  idRow: { flexDirection: 'row', alignItems: 'flex-end', justifyContent: 'space-between', marginTop: -44, marginBottom: 10 },
+  idRow: { flexDirection: 'row', alignItems: 'flex-end', marginTop: -44, marginBottom: 10 },
   logoRing: { width: 92, height: 92, borderRadius: 24, backgroundColor: '#fff', alignItems: 'center', justifyContent: 'center', ...shadow },
   logo: { width: 82, height: 82, borderRadius: 20, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 6 },
   logoText: { color: '#fff', fontSize: 22, fontWeight: '700' },
-  sub: { minHeight: 44, paddingHorizontal: 18, borderRadius: 22, flexDirection: 'row', alignItems: 'center', gap: 8 },
-  subOn: { backgroundColor: '#fff', borderWidth: 1.5, borderColor: colors.border },
+  sub: { minHeight: 44, borderRadius: 22, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, marginTop: 14 },
   subText: { fontSize: 15, fontWeight: '600' },
   name: { fontSize: 24, fontWeight: '700', lineHeight: 30, color: colors.text, letterSpacing: -0.3 },
   handle: { fontSize: 15, color: colors.muted },
@@ -371,9 +371,10 @@ const s = StyleSheet.create({
   statLine: { borderLeftWidth: 1, borderLeftColor: colors.border },
   statValue: { fontSize: 20, fontWeight: '600', color: colors.text },
   statLabel: { fontSize: 12, color: colors.muted, textAlign: 'center' },
-  tabs: { flexDirection: 'row', gap: 10, paddingHorizontal: 16, paddingVertical: 14, backgroundColor: '#fff', borderBottomWidth: 1, borderBottomColor: colors.border },
-  tab: { minHeight: 42, paddingHorizontal: 20, borderRadius: 21, borderWidth: 1.5, borderColor: colors.border, alignItems: 'center', justifyContent: 'center' },
-  tabText: { fontSize: 15, color: colors.text },
+  tabs: { flexDirection: 'row', backgroundColor: '#fff', borderBottomWidth: 1, borderBottomColor: colors.border },
+  tab: { flex: 1, minHeight: 48, alignItems: 'center', justifyContent: 'flex-end' },
+  tabText: { fontSize: 15, color: colors.muted, paddingBottom: 11 },
+  tabLine: { height: 3, width: 64, borderRadius: 2, backgroundColor: 'transparent' },
   filters: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', padding: 16 },
   seg: { flexDirection: 'row', backgroundColor: '#E9EDF5', borderRadius: 999, padding: 3 },
   segItem: { minHeight: 36, paddingHorizontal: 16, borderRadius: 999, alignItems: 'center', justifyContent: 'center' },

@@ -50,8 +50,7 @@ function OrgTabBar({
         </View>
       </PressableScale>
 
-      {/* Items size to their content, so a growing pill pushes the other icons aside. */}
-      <View style={styles.items}>
+      {/* The logo and the tabs are spread evenly. Items size to their content, so a growing pill pushes the others aside. */}
         {NAV.map((item) => {
           const route = state.routes.find((r) => r.name === item.name);
           if (!route) return null;
@@ -72,7 +71,6 @@ function OrgTabBar({
             />
           );
         })}
-      </View>
     </View>
   );
 }
@@ -188,9 +186,8 @@ export default function OrgLayout() {
 
 const styles = StyleSheet.create({
   loading: { flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.bg },
-  bar: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#fff', borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border },
-  logoCell: { width: 64, alignItems: 'center', justifyContent: 'center' },
-  items: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-evenly', paddingRight: 8 },
+  bar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-evenly', paddingHorizontal: 8, backgroundColor: '#fff', borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border },
+  logoCell: { minWidth: 48, minHeight: 42, alignItems: 'center', justifyContent: 'center' },
   pill: { flexDirection: 'row', alignItems: 'center', minHeight: 42, paddingHorizontal: 13, borderRadius: 999 },
   pillBg: { borderRadius: 999 },
   pillText: { fontSize: 12, fontWeight: '700' },

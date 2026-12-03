@@ -2,7 +2,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import { router } from 'expo-router';
 import { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Linking, Pressable, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, Linking, Platform, Pressable, StyleSheet, View } from 'react-native';
 import { Text } from '@/components/Text';
 import { Button } from '@/components/ui';
 import { errorText } from '@/lib/api';
@@ -26,6 +26,7 @@ export default function Scanner() {
   const [torch, setTorch] = useState(false);
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<Result>(null);
+  const [cameraFailed, setCameraFailed] = useState(false);
   const lock = useRef(false);
 
   // After a successful scan, show the result for a moment and go back. A check-out waits, so feedback can be offered.
@@ -55,19 +56,29 @@ export default function Scanner() {
     lock.current = false;
   };
 
-  if (!permission) return <View style={styles.screen} />;
+  // A browser only gives the camera to https pages and to localhost, not to http://<computer's address>.
+  const insecure = Platform.OS === 'web' && typeof window !== 'undefined' && window.isSecureContext === false;
 
-  if (!permission.granted) {
+  if (!permission && !insecure) return <View style={styles.screen} />;
+
+  if (insecure || cameraFailed || !permission?.granted) {
+    // On the web a refusal can't be asked again from the page; the browser has to be told.
+    const blocked = Platform.OS === 'web' && permission?.status === 'denied';
+    const problem: { message: string; action?: { label: string; run: () => void } } = insecure
+      ? { message: 'This web address can’t use the camera. Open the app in Expo Go on your phone, or open it at localhost on this computer.' }
+      : cameraFailed
+        ? { message: 'The camera could not start. Close other apps that are using it, then try again.', action: { label: 'Try again', run: () => setCameraFailed(false) } }
+        : blocked
+          ? { message: 'The camera is blocked for this page. Allow it from the icon beside the address, then try again. Some built-in preview browsers never allow it: use Chrome or Edge.', action: { label: 'Try again', run: requestPermission } }
+          : permission?.canAskAgain
+            ? { message: 'UniFyle needs the camera to scan the session QR code.', action: { label: 'Allow camera', run: requestPermission } }
+            : { message: 'Turn on the camera for this app in your phone’s settings.', action: { label: 'Open settings', run: () => void Linking.openSettings() } };
     return (
       <View style={[styles.screen, styles.center]}>
         <Ionicons name="camera-outline" size={56} color="#fff" />
-        <Text style={styles.hint}>UniFyle needs the camera to scan the session QR code.</Text>
-        {permission.canAskAgain ? (
-          <Button label="Allow camera" onPress={requestPermission} style={{ alignSelf: 'stretch' }} />
-        ) : (
-          <Button label="Open settings" onPress={() => Linking.openSettings()} style={{ alignSelf: 'stretch' }} />
-        )}
-        <Text style={styles.tip}>You can also type the session code on the Check-in tab.</Text>
+        <Text style={styles.hint} accessibilityLiveRegion="polite">{problem.message}</Text>
+        {problem.action && <Button label={problem.action.label} onPress={problem.action.run} style={{ alignSelf: 'stretch' }} />}
+        <Text style={styles.tip}>If the camera won’t work, ask the organizer to record your attendance.</Text>
       </View>
     );
   }
@@ -80,6 +91,7 @@ export default function Scanner() {
         style={StyleSheet.absoluteFill}
         facing="back"
         enableTorch={torch}
+        onMountError={() => setCameraFailed(true)}
         barcodeScannerSettings={{ barcodeTypes: ['qr'] }}
         onBarcodeScanned={result || busy ? undefined : (r) => onScan(r.data)}
       />

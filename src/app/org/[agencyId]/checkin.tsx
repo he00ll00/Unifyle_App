@@ -4,23 +4,20 @@ import { useState } from 'react';
 import { ActivityIndicator, RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
 import { useBrand } from '@/components/Brand';
 import { AttendanceChip, BottomSheet, DateBlock } from '@/components/bits';
-import { useToast } from '@/components/sheets';
-import { Text, TextInput } from '@/components/Text';
+import { Text } from '@/components/Text';
 import { Button, Card, PressableScale } from '@/components/ui';
-import { errorText } from '@/lib/api';
 import { periodsOf } from '@/lib/attendance';
-import { paths, reload, useResource } from '@/lib/resource';
+import { paths, useResource } from '@/lib/resource';
 import { ActivityDetail, AgencyPage, dateParts } from '@/lib/types';
 import { useStore } from '@/store/AppStore';
 import { colors, radius } from '@/theme';
 
-/** QR check-in: pick the activity, scan the session's QR (or type its code), and see today's check points. */
+/** QR check-in: pick the activity, scan the session's QR, and see today's check points. */
 export default function CheckIn() {
   const { agencyId } = useLocalSearchParams<{ agencyId: string }>();
-  const { agencies, checkIn, pendingCheckIns, syncNotice, clearSyncNotice } = useStore();
+  const { agencies, pendingCheckIns, syncNotice, clearSyncNotice } = useStore();
   const agency = agencies.find((a) => a.id === agencyId);
   const brand = useBrand();
-  const { notify, toast } = useToast();
   const page = useResource<AgencyPage>(paths.agency(agencyId));
   const mine = (page.data?.activities ?? []).filter((a) => a.registered && a.status !== 'Completed').sort((a, b) => (a.status === b.status ? a.start.localeCompare(b.start) : a.status === 'Ongoing' ? -1 : 1));
   const [picked, setPicked] = useState<string | null>(null);
@@ -31,29 +28,7 @@ export default function CheckIn() {
   const openSessions = (detail.data?.days ?? []).flatMap((d) => d.sessions).filter((x) => x.checkInOpen);
 
   const [picking, setPicking] = useState(false);
-  const [code, setCode] = useState('');
-  const [codeError, setCodeError] = useState<string | null>(null);
-  const [sending, setSending] = useState(false);
-
-  // Checks in with the session's short code, for when the QR can't be scanned.
-  const sendCode = async () => {
-    if (sending || !code.trim()) return;
-    setSending(true);
-    setCodeError(null);
-    try {
-      const res = await checkIn({ code: code.trim().toUpperCase() });
-      notify(res.message, 4000);
-      setCode('');
-      if (chosen) reload(paths.activity(chosen.id));
-    } catch (e) {
-      setCodeError(errorText(e));
-    } finally {
-      setSending(false);
-    }
-  };
-
   return (
-    // The toast sits outside the ScrollView so it shows at the bottom of the screen, not below the content.
     <View style={{ flex: 1, backgroundColor: colors.bg }}>
       <ScrollView
         contentContainerStyle={{ padding: 16, gap: 14, paddingBottom: 40 }}
@@ -120,25 +95,7 @@ export default function CheckIn() {
           <Button label="Open scanner" onPress={() => router.push({ pathname: '/scanner', params: chosen ? { activityId: chosen.id } : {} })} style={{ alignSelf: 'stretch' }} />
         </View>
 
-        <Card style={{ gap: 10 }}>
-          <Text style={[styles.h, { color: brand.dark }]}>Can’t scan? Type the session code</Text>
-          <TextInput
-            value={code}
-            onChangeText={(v) => {
-              setCode(v);
-              setCodeError(null);
-            }}
-            placeholder="e.g. RUB-1021"
-            placeholderTextColor={colors.muted}
-            autoCapitalize="characters"
-            autoCorrect={false}
-            returnKeyType="send"
-            onSubmitEditing={sendCode}
-            style={[styles.codeInput, codeError ? { borderColor: colors.danger } : null]}
-          />
-          {codeError && <Text style={[styles.meta, { color: colors.danger }]}>{codeError}</Text>}
-          <Button label={sending ? 'Sending…' : 'Check in with code'} variant="soft" disabled={!code.trim() || sending} onPress={sendCode} />
-        </Card>
+        <Text style={[styles.meta, { textAlign: 'center' }]}>QR not working? Ask the organizer to record your attendance.</Text>
 
         {chosen && (
           <>
@@ -203,7 +160,6 @@ export default function CheckIn() {
           <Text style={[styles.meta, { textAlign: 'center' }]}>Only registered activities are listed. Register from the organization page.</Text>
         </BottomSheet>
       </ScrollView>
-      {toast}
     </View>
   );
 }
@@ -239,6 +195,5 @@ const styles = StyleSheet.create({
     flexDirection: 'row', alignItems: 'center', gap: 12, padding: 10, borderRadius: radius.md,
     borderWidth: 1, borderColor: colors.border,
   },
-  codeInput: { minHeight: 48, borderWidth: 1, borderColor: colors.border, borderRadius: radius.sm, paddingHorizontal: 14, fontSize: 16, letterSpacing: 1, color: colors.text },
   choiceTitle: { fontSize: 14, fontWeight: '600', color: colors.text },
 });

@@ -161,7 +161,7 @@ function applyDetail(detail: ActivityDetail) {
 /* ------------------------------ One feedback question ------------------------------ */
 
 const AGREE = ['Strongly disagree', 'Disagree', 'Neutral', 'Agree', 'Strongly agree'];
-const EMOJI = ['😞', '🙁', '😐', '🙂', '😄'];
+const EMOJI = ['😫', '🙁', '😐', '🙂', '🤩'];
 
 function AnswerField({ q, value, onChange }: { q: Question; value: Answer | undefined; onChange: (v: Answer | undefined) => void }) {
   const brand = useBrand();
@@ -374,7 +374,7 @@ function FeedbackForm({ visible, onClose, activityId, sessionId, notify }: { vis
               <Card style={styles.anon}>
                 <View style={{ flex: 1 }}>
                   <Text style={styles.q}>Send anonymously</Text>
-                  <Text style={styles.hint}>Staff see your answers without your name.</Text>
+                  <Text style={styles.hint}>Staff screens show no names beside feedback. This also marks your comment “Anonymous”.</Text>
                 </View>
                 <Switch value={anonymous} onValueChange={setAnonymous} trackColor={{ true: brand.primary, false: colors.border }} />
               </Card>

@@ -35,11 +35,10 @@ export default function GroupChat() {
 
   const brand = makeBrand(agency.brand);
   const groups = list.data?.groups ?? [];
+  // Opened from an activity: only that activity's group, so another chat is never mistaken for it.
   const current =
     groups.find((g) => g.id === picked) ??
-    (activity ? groups.find((g) => String(g.activityId) === activity) : undefined) ??
-    groups.find((g) => g.type === 'Agency-wide group') ??
-    groups[0];
+    (activity ? groups.find((g) => String(g.activityId) === activity) : (groups.find((g) => g.type === 'Agency-wide group') ?? groups[0]));
 
   const contact = async () => {
     setContactError(null);
@@ -70,7 +69,7 @@ export default function GroupChat() {
             <Text accessibilityRole="header" style={[s.title, { color: brand.dark }]} numberOfLines={2}>
               {current?.name ?? agency.name}
             </Text>
-            <Text style={s.meta}>{current ? `${current.type} · ${current.members} member${current.members === 1 ? '' : 's'}` : 'Messages'}</Text>
+            <Text style={s.meta}>{current ? `${current.type} · ${current.members} member${current.members === 1 ? '' : 's'}` : activity ? 'Activity chat' : 'Messages'}</Text>
           </View>
           <PressableScale accessibilityRole="button" accessibilityLabel="All chats" onPress={() => setChoosing(true)} style={s.switchButton}>
             <Ionicons name="albums-outline" size={18} color={brand.dark} />
@@ -82,8 +81,12 @@ export default function GroupChat() {
           <ActivityIndicator color={brand.primary} style={{ marginTop: 32 }} />
         ) : !current ? (
           <View style={s.emptyBox}>
-            <Text style={s.empty}>{list.error ?? `${agency.short} has no group chats for you yet.`}</Text>
-            <Button label="Message the organization" onPress={contact} />
+            <Text style={s.empty}>
+              {list.error ?? (activity ? `This activity has no group chat yet. It appears here once ${agency.short} creates it.` : `${agency.short} has no group chats for you yet.`)}
+            </Text>
+            {activity ? <Button label="Check again" onPress={() => reload(listPath)} /> : null}
+            {activity && groups.length > 0 ? <Button label="See other chats" variant="soft" onPress={() => setChoosing(true)} /> : null}
+            <Button label="Message the organization" variant={activity ? 'soft' : undefined} onPress={contact} />
             {contactError && <Text style={s.error}>{contactError}</Text>}
           </View>
         ) : (

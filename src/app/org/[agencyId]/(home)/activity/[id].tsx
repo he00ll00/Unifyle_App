@@ -1,6 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import { CalendarDays, Clock, Ellipsis, MapPin, Users } from 'lucide-react-native';
-import { router, useLocalSearchParams } from 'expo-router';
+import { router, Stack, useLocalSearchParams } from 'expo-router';
 import { useState } from 'react';
 import { ActivityIndicator, RefreshControl, ScrollView, Share, StyleSheet, View } from 'react-native';
 import { Text } from '@/components/Text';
@@ -15,7 +15,7 @@ import { useToast } from '@/components/sheets';
 import { Button, PressableScale } from '@/components/ui';
 import { api, errorText } from '@/lib/api';
 import { afterActivityChange, paths, reload, useResource } from '@/lib/resource';
-import type { ActivityDetail } from '@/lib/types';
+import type { ActivityDetail, ChatGroup } from '@/lib/types';
 import { colors, shadowTop } from '@/theme';
 
 const TABS: TabName[] = ['Overview', 'Sessions', 'Materials', 'Attendance', 'Submissions', 'Updates'];
@@ -26,6 +26,8 @@ export default function ActivityWorkspace() {
   const res = useResource<ActivityDetail>(paths.activity(id));
   const detail = res.data;
   const activity = detail?.activity;
+  const chats = useResource<{ groups: ChatGroup[] }>(detail?.registered ? paths.messaging(agencyId) : null);
+  const unread = (chats.data?.groups ?? []).filter((g) => String(g.activityId) === id).reduce((n, g) => n + g.unread, 0);
   const brand = useBrand();
   // `tab` lets another screen land here on one tab (the scanner opens Submissions after a check-out).
   const [tab, setTab] = useState<TabName>(TABS.find((t) => t === startTab) ?? 'Overview');
@@ -89,6 +91,8 @@ export default function ActivityWorkspace() {
 
   const showScan = tab === 'Attendance' && registered && activity.status !== 'Completed';
 
+  const openChat = () => router.push({ pathname: '/messages/[agencyId]', params: { agencyId: detail.agency.id, activity: activity.id } });
+
   // The one thing to do next, chosen from where the participant stands with this activity
   const primary: { label: string; run: () => void } | null = !registered
     ? activity.status === 'Completed'
@@ -106,6 +110,22 @@ export default function ActivityWorkspace() {
 
   return (
     <View style={{ flex: 1, backgroundColor: colors.bg }}>
+      <Stack.Screen
+        options={{
+          headerRight: registered
+            ? () => (
+                <PressableScale accessibilityRole="button" accessibilityLabel={unread ? `Activity chat, ${unread} unread` : 'Activity chat'} onPress={openChat} style={styles.chatBtn}>
+                  <Ionicons name="chatbubbles-outline" size={23} color={brand.dark} />
+                  {unread > 0 && (
+                    <View style={[styles.chatCount, { backgroundColor: colors.danger }]}>
+                      <Text style={styles.chatCountText}>{unread > 9 ? '9+' : unread}</Text>
+                    </View>
+                  )}
+                </PressableScale>
+              )
+            : undefined,
+        }}
+      />
       <ScrollView
         stickyHeaderIndices={[1]}
         showsVerticalScrollIndicator={false}
@@ -229,7 +249,7 @@ export default function ActivityWorkspace() {
           style={styles.opt}
           onPress={() => {
             setOptions(false);
-            router.push({ pathname: '/messages/[agencyId]', params: { agencyId: detail.agency.id, activity: activity.id } });
+            openChat();
           }}
         >
           <View style={[styles.optIcon, { backgroundColor: brand.soft }]}>
@@ -250,6 +270,9 @@ export default function ActivityWorkspace() {
 }
 
 const styles = StyleSheet.create({
+  chatBtn: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
+  chatCount: { position: 'absolute', top: 4, right: 2, minWidth: 16, height: 16, borderRadius: 8, paddingHorizontal: 3, alignItems: 'center', justifyContent: 'center' },
+  chatCountText: { color: '#fff', fontSize: 10, fontWeight: '700' },
   heroRight: { flexDirection: 'row', alignItems: 'center', gap: 2 },
   iconBtn: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   heroTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },

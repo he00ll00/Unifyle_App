@@ -39,6 +39,7 @@ export default function RootLayout() {
           screenOptions={{
             headerShadowVisible: false,
             headerTitleAlign: 'center',
+            headerBackButtonDisplayMode: 'minimal',
             headerStyle: { backgroundColor: '#fff' },
             headerTintColor: colors.text,
             headerTitleStyle: { fontFamily: 'Inter_600SemiBold', fontSize: 16, color: colors.text },

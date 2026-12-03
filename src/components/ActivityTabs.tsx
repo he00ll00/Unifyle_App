@@ -324,7 +324,6 @@ export function SessionsTab({ detail, focus, onFocus, goTo, notify }: {
             {session.speaker ? <Field label="Resource person" value={session.speaker} /> : null}
             {session.venue ? <Field label="Venue / room" value={session.venue} /> : null}
             {detail.registered ? <Field label="Check-in window" value={`${session.opens} – ${session.closes}`} /> : null}
-            {detail.registered ? <Field label="Session code" value={session.shortCode} /> : null}
           </View>
           {detail.registered && session.checkInOpen ? <StatusPill label="Check-in open now" tone="ok" /> : null}
         </Card>

@@ -87,7 +87,6 @@ What the sample participant already has:
 | `OLD-0001` | Workspaces, then **+** | Refused: the code expired |
 | `PRRI-BW01` | Register on a PRRI activity | Registers for an upcoming activity |
 | `DOST9-FP04` | Register | Refused: the activity is full or belongs to an agency you haven't joined |
-| `RUB-1021` and others | Check-in tab, "Type the session code" | Checks in, if the session's window is open. Each session's code is in its details. |
 
 ## How the app is organized
 
@@ -184,7 +183,7 @@ Use the sample participant on the emulator. For each item, note what happened.
   - [ ] save it offline, turn on airplane mode and open it again.
 - [ ] Check-in:
   - [ ] scan a session QR from the web console's QR check-in;
-  - [ ] type a session code;
+  - [ ] confirm there is no typed-code check-in; staff record attendance in the web console instead;
   - [ ] scan in airplane mode, turn it off, and confirm the check-in is sent.
 - [ ] Feedback: rate a session you checked in to and out of that has ended; one without a check-out stays locked. Try each question type the console offers.
 - [ ] Reentry plan: save a draft, close the app, reopen, then submit with a document.

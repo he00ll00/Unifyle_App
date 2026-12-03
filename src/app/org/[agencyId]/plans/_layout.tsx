@@ -8,6 +8,7 @@ export default function PlansStack() {
       screenOptions={{
         headerShadowVisible: false,
         headerTitleAlign: 'center',
+        headerBackButtonDisplayMode: 'minimal',
         headerStyle: { backgroundColor: '#fff' },
         headerTintColor: colors.text,
         headerTitleStyle: { color: colors.text, fontSize: 16, fontFamily: 'Inter_600SemiBold' },
