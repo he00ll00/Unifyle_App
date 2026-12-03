@@ -47,7 +47,7 @@ export function ActivityCard({
             <Text style={s.status}>{st.label}</Text>
             <Text style={s.type}>· {activity.category}</Text>
           </View>
-          <Text style={s.title}>{activity.title}</Text>
+          <Text style={[s.title, { color: brand.dark }]}>{activity.title}</Text>
         </View>
       </View>
 

@@ -53,13 +53,12 @@ function Question({ label, required, error, children }: { label: string; require
 }
 
 /** Header card of a form: coloured top edge, title and a short note. */
-function FormHeader({ title, note, children }: { title: string; note: string; children?: ReactNode }) {
+function FormHeader({ title, children }: { title: string; children?: ReactNode }) {
   const brand = useBrand();
   return (
     <Card style={{ gap: 6, paddingTop: 0 }}>
       <View style={[styles.headerEdge, { backgroundColor: brand.primary }]} />
       <Text style={styles.formTitle}>{title}</Text>
-      <Text style={styles.hint}>{note}</Text>
       {children}
     </Card>
   );
@@ -180,7 +179,7 @@ function FeedbackForm({
     setTried(true);
     if (feedbackForm.questions.some((q) => q.required && !answers[q.id])) return;
     demoActions.submitFeedback(activity.id, row.session.id, answers, anonymous);
-    notify('Feedback submitted. Thank you!');
+    notify('Feedback submitted');
     close();
   };
 
@@ -202,7 +201,8 @@ function FeedbackForm({
         )
       }
     >
-      <FormHeader title={row?.session.title ?? 'Session feedback'} note={row ? `${row.session.date} · ${row.session.speaker}. ${feedbackForm.intro}` : feedbackForm.intro}>
+      <FormHeader title={row?.session.title ?? 'Session feedback'}>
+        {row && <Text style={styles.hint}>{row.session.date} · {row.session.speaker}</Text>}
         {row && (
           <View style={styles.row}>
             {sent ? <StatusPill label="Submitted" tone="ok" /> : <Text style={[styles.hint, { color: colors.danger }]}>* Required</Text>}
@@ -311,7 +311,6 @@ function FeedbackForm({
         <Card style={styles.anon}>
           <View style={{ flex: 1 }}>
             <Text style={styles.q}>Send anonymously</Text>
-            <Text style={styles.hint}>The organization will not see your name with this feedback.</Text>
           </View>
           <Switch
             value={sent ? sent.anonymous : anonymous}
@@ -378,7 +377,7 @@ function ReentryForm({ visible, onClose, activities, activityId, notify }: { vis
         )
       }
     >
-      <FormHeader title="Reentry plan" note="Describe how you will apply what you learned after the activity.">
+      <FormHeader title="Reentry plan">
         <View style={styles.row}>
           {submitted ? <StatusPill label="Submitted" tone="ok" /> : saved ? <StatusPill label="Draft" tone="info" /> : <Text style={[styles.hint, { color: colors.danger }]}>* Required</Text>}
         </View>
@@ -491,7 +490,7 @@ function OutputForm({ visible, onClose, activities, activityId, notify }: { visi
 
   return (
     <FormModal visible={visible} onClose={close} title="Output submission" footer={<Button label="Done" variant="soft" onPress={close} />}>
-      <FormHeader title="Output submission" note="Submit a photo, file or video of what you made or practised during the activity." />
+      <FormHeader title="Output submission" />
 
       <Dropdown
         label="Activity"
@@ -653,7 +652,7 @@ export function ChecklistRows({ activity, open }: { activity: Activity; open: Fo
             />
             <View style={{ flex: 1 }}>
               <Text style={styles.rowTitle}>{r.label}</Text>
-              <Text style={styles.hint}>{r.note}</Text>
+              {r.note ? <Text style={styles.hint}>{r.note}</Text> : null}
             </View>
             {!locked && <Ionicons name="chevron-forward" size={16} color={colors.muted} />}
           </PressableScale>
@@ -694,7 +693,7 @@ const styles = StyleSheet.create({
   file: { flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 44, borderRadius: radius.sm, borderWidth: 1, borderColor: colors.border, paddingHorizontal: 12 },
   kinds: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   kindIcon: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },
-  checkRow: { flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 56 },
+  checkRow: { flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 52 },
   checkBorder: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border },
   rowTitle: { fontSize: 14, fontWeight: '600', color: colors.text },
 });

@@ -164,7 +164,7 @@ export function submissionGates(demo: DemoState, activity: Activity) {
   return { output: gate(submissionRules.output.opens), reentry: gate(submissionRules.reentry.opens) };
 }
 
-export type Requirement = { key: string; label: string; ok: boolean; note: string; available: boolean };
+export type Requirement = { key: string; label: string; ok: boolean; note?: string; available: boolean };
 export type CertificateState = 'Not eligible' | 'Eligible' | 'Released';
 
 /** Certificate progress for an activity, using the organization's rules (certificate_rule). */

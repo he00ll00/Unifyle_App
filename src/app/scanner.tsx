@@ -22,7 +22,7 @@ export default function Scanner() {
   const scanned = !!result;
   const checkedOut = result && result !== 'none' && result.kind === 'out' ? result : null;
 
-  // After a check-in, show the result for a moment and return. A check-out waits, so feedback can be offered.
+  // After a check-in, show the result for a moment and go back. A check-out waits, so feedback can be offered.
   useEffect(() => {
     if (!result || checkedOut) return;
     const t = setTimeout(() => router.back(), 1600);
@@ -34,7 +34,7 @@ export default function Scanner() {
       ? 'Nothing left to scan today (sample).'
       : result
         ? `${result.kind === 'in' ? 'Checked in' : 'Checked out'} · ${result.session.title}${result.record.status === 'Late' ? ' (late)' : ''}. Saved on this device.`
-        : 'Point the camera at the facilitator’s QR code';
+        : 'Scan the QR code';
 
   return (
     <View style={styles.screen}>
@@ -57,10 +57,10 @@ export default function Scanner() {
           )}
         </Pressable>
         <Text style={styles.hint}>{message}</Text>
-        {!scanned && <Text style={styles.tip}>No camera yet: tap the frame to try a sample scan</Text>}
+        {!scanned && <Text style={styles.tip}>Tap the frame for a sample scan</Text>}
         {checkedOut && (
           <View style={styles.feedback}>
-            <Text style={styles.tip}>Feedback for this session is open now, while it is fresh. It takes about a minute.</Text>
+            <Text style={styles.tip}>Feedback for this session is open now.</Text>
             <Button
               label="Give feedback for this session"
               style={{ alignSelf: 'stretch' }}
