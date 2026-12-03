@@ -186,7 +186,7 @@ Use the sample participant on the emulator. For each item, note what happened.
   - [ ] scan a session QR from the web console's QR check-in;
   - [ ] type a session code;
   - [ ] scan in airplane mode, turn it off, and confirm the check-in is sent.
-- [ ] Feedback: rate a session you checked in to that has ended. Try each question type the console offers.
+- [ ] Feedback: rate a session you checked in to and out of that has ended; one without a check-out stays locked. Try each question type the console offers.
 - [ ] Reentry plan: save a draft, close the app, reopen, then submit with a document.
 - [ ] Outputs:
   - [ ] upload a photo from the camera;

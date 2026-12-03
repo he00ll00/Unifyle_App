@@ -361,7 +361,7 @@ function FeedbackForm({ visible, onClose, activityId, sessionId, notify }: { vis
 
           {chosen && !canSend ? (
             <Card style={styles.stateCard}>
-              <StatusPill label={chosen.state === 'submitted' ? 'Submitted' : chosen.state === 'locked' ? 'Not open yet' : 'Check-in needed'} tone={FEEDBACK_TONE[chosen.state]} />
+              <StatusPill label={chosen.state === 'submitted' ? 'Submitted' : chosen.state === 'locked' ? 'Not open yet' : 'Attendance needed'} tone={FEEDBACK_TONE[chosen.state]} />
               <Text style={[styles.optionText, { flex: 1 }]}>{chosen.note}</Text>
             </Card>
           ) : (

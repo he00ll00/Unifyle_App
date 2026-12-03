@@ -720,7 +720,7 @@ export function SubmissionsTab({ detail, open, onCertificate }: { detail: Activi
         title="Session feedback"
         icon="chatbubble-ellipses-outline"
         right={ratable > 0 ? count(`${rated}/${ratable}`) : null}
-        note="Opens for each session once it ends, if you checked in."
+        note="Opens for each session once it ends, if you checked in and out."
       >
         {sessions.length === 0 ? (
           <Text style={s.meta}>No feedback forms yet.</Text>
