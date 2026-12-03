@@ -69,6 +69,7 @@ function OrgTabBar({
               onPress={() => {
                 // My activities: also return to the top of its stack (leave an open activity or profile).
                 if (item.name === '(home)') router.navigate({ pathname: '/org/[agencyId]', params: { agencyId } });
+                else if (item.name === 'plans') router.navigate({ pathname: '/org/[agencyId]/plans', params: { agencyId } });
                 else navigateToTab(route.key);
               }}
             />
@@ -178,7 +179,8 @@ export default function OrgLayout() {
         {/* Organization profile: opened from the logo button, not part of the icon list. */}
         <Tabs.Screen name="org-profile" options={{ headerShown: false }} />
         <Tabs.Screen name="checkin" options={{ headerTitle: 'QR check-in' }} />
-        <Tabs.Screen name="plans" options={{ headerTitle: 'To-do & certificates' }} />
+        {/* To-do is a stack too: the activity cards, then one activity's requirements. */}
+        <Tabs.Screen name="plans" options={{ headerShown: false }} />
       </Tabs>
     </BrandProvider>
   );

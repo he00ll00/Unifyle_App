@@ -34,7 +34,10 @@ export function ActivityCard({
   const brand = useBrand();
   const date = dateParts(activity);
   const st = STATUS[activity.status];
+  // The action button sits beside the card (laid over its footer), not inside it: a button inside a
+  // button is invalid on the web and confuses screen readers.
   return (
+    <View style={s.wrap}>
     <PressableScale scaleTo={0.985} accessibilityRole="button" accessibilityLabel={`${activity.title}. ${activity.status}. ${footerText}`} onPress={onPress} style={s.card}>
       <View style={s.top}>
         <DateBlock month={date.month} day={date.day} />
@@ -62,19 +65,36 @@ export function ActivityCard({
       <View style={s.footer}>
         <Text style={[s.footText, { color: brand.primary }]}>{footerText}</Text>
         {action ? (
-          <PressableScale accessibilityRole="button" scaleTo={0.94} onPress={onAction ?? onPress} hitSlop={8} style={[s.btn, { backgroundColor: brand.primary }]}>
+          // Keeps the footer's height; the real button is drawn over this spot below.
+          <View style={[s.btn, { opacity: 0 }]}>
             <Text style={s.btnText}>{action}</Text>
-          </PressableScale>
+          </View>
         ) : (
           <Ionicons name="chevron-forward" size={20} color={brand.primary} />
         )}
       </View>
     </PressableScale>
+      {action ? (
+        <PressableScale
+          accessibilityRole="button"
+          accessibilityLabel={`${action}: ${activity.title}`}
+          scaleTo={0.94}
+          onPress={onAction ?? onPress}
+          hitSlop={8}
+          style={[s.btn, s.btnOver, { backgroundColor: brand.primary }]}
+        >
+          <Text style={s.btnText}>{action}</Text>
+        </PressableScale>
+      ) : null}
+    </View>
   );
 }
 
 const s = StyleSheet.create({
-  card: { backgroundColor: colors.card, borderRadius: 18, padding: 16, gap: 12, marginHorizontal: 16, marginBottom: 12, ...shadow },
+  wrap: { marginHorizontal: 16, marginBottom: 12 },
+  card: { backgroundColor: colors.card, borderRadius: 18, padding: 16, gap: 12, ...shadow },
+  /** Same spot as the invisible placeholder in the footer: 16 in from the card's right and bottom edges. */
+  btnOver: { position: 'absolute', right: 16, bottom: 16 },
   top: { flexDirection: 'row', gap: 14, alignItems: 'flex-start' },
   tags: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   dot: { width: 8, height: 8, borderRadius: 4 },

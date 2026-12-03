@@ -39,6 +39,12 @@ export const days: SampleDay[] = [
         about: 'Overview of rubber production, clone selection and site suitability.',
       },
       {
+        id: 's1b', shortCode: 'RUB-1023', opens: '10:30 AM', closes: '11:00 AM', time: '10:45', period: 'AM', kind: 'WORKSHOP', title: 'Clone Selection and Nursery Care',
+        speaker: 'Dr. Leonilo B. Castor', status: 'Completed', files: 0,
+        date: 'June 17, 2025', range: '10:45 AM – 12:00 PM', venue: 'Nursery Shed',
+        about: 'Choosing clones for your site and caring for budded seedlings in the nursery.',
+      },
+      {
         id: 's2', shortCode: 'RUB-1022', opens: '1:00 PM', closes: '2:00 PM', time: '1:00', period: 'PM', kind: 'WORKSHOP', title: 'Latex Handling and Quality Control',
         speaker: 'Ms. Joy Fabian', status: 'Completed', files: 2,
         date: 'June 17, 2025', range: '1:00 PM – 4:00 PM', venue: 'Training Hall A',
@@ -123,7 +129,7 @@ export const overview = {
     { initials: 'JF', name: 'Ms. Joy Fabian', role: 'Facilitator' },
     { initials: 'RO', name: 'Mr. Ramil Ocampo', role: 'Facilitator' },
   ],
-  progress: { day: 'Day 2 of 3', pct: 33, note: '2 of 6 sessions completed · Registration confirmed' },
+  progress: { day: 'Day 2 of 3', pct: 43, note: '3 of 7 sessions completed · Registration confirmed' },
 };
 
 type MaterialType = 'PowerPoint' | 'PDF' | 'Handout' | 'Image' | 'Word' | 'Link';
@@ -185,55 +191,43 @@ export const materialGroups: MaterialGroup[] = [
   },
 ];
 
-// Four check points a day, each with its own QR code (AM in/out, PM in/out), like the admin attendance tab.
-type AttendanceStatus = 'Checked in' | 'Checked out' | 'Pending sync' | 'Not checked in' | 'Not yet open';
-type CheckPoint = { name: string; status: AttendanceStatus; note: string };
-export const attendanceDays: { label: string; today?: boolean; rows: CheckPoint[] }[] = [
-  {
-    label: 'Day 1 · June 17',
-    rows: [
-      { name: 'Morning check-in', status: 'Checked in', note: '8:21 AM · Synced' },
-      { name: 'Morning check-out', status: 'Checked out', note: '11:34 AM · Synced' },
-      { name: 'Afternoon check-in', status: 'Checked in', note: '1:06 PM · Synced' },
-      { name: 'Afternoon check-out', status: 'Checked out', note: '4:35 PM · Synced' },
-    ],
-  },
-  {
-    label: 'Day 2 · June 18',
-    today: true,
-    rows: [
-      { name: 'Morning check-in', status: 'Pending sync', note: '8:12 AM · Saved on device' },
-      { name: 'Morning check-out', status: 'Not checked in', note: 'Window: 11:00 AM – 12:00 PM' },
-      { name: 'Afternoon check-in', status: 'Not checked in', note: 'Window: 1:00 – 2:00 PM' },
-      { name: 'Afternoon check-out', status: 'Not checked in', note: 'Window: 4:30 – 5:30 PM' },
-    ],
-  },
-  {
-    label: 'Day 3 · June 19',
-    rows: [
-      { name: 'Morning check-in', status: 'Not yet open', note: 'Opens June 19, 8:00 AM' },
-      { name: 'Morning check-out', status: 'Not yet open', note: 'Window: 11:00 AM – 12:00 PM' },
-      { name: 'Afternoon check-in', status: 'Not yet open', note: 'Window: 1:00 – 2:00 PM' },
-      { name: 'Afternoon check-out', status: 'Not yet open', note: 'Window: 3:00 – 4:00 PM' },
-    ],
-  },
-];
+/**
+ * The participant's own attendance, one row per session (attendance table): each session has a
+ * check-in and a check-out QR code. Late means the check-in came after the grace period.
+ */
+export type MyAttendance = 'Present' | 'Late' | 'Incomplete' | 'Absent' | 'In session' | 'Upcoming';
+export type SessionRecord = { status: MyAttendance; checkIn?: string; checkOut?: string; synced: boolean };
 
-const allPoints = attendanceDays.flatMap((d) => d.rows);
-/** Check points recorded so far (a Pending sync one still counts, it is saved on the device). */
-export const attendanceDone = allPoints.filter((r) => r.status === 'Checked in' || r.status === 'Checked out' || r.status === 'Pending sync').length;
-export const attendanceTotal = allPoints.length;
+/** Minutes after the start time that still count as on time (set by the organization). */
+export const LATE_GRACE_MIN = 15;
 
-export const attendanceHistory = [
-  { title: 'Day 2 · Morning check-in', when: 'June 18 · 8:12 AM', synced: false },
-  { title: 'Day 1 · Afternoon check-out', when: 'June 17 · 4:35 PM', synced: true },
-  { title: 'Day 1 · Afternoon check-in', when: 'June 17 · 1:06 PM', synced: true },
-  { title: 'Day 1 · Morning check-out', when: 'June 17 · 11:34 AM', synced: true },
-  { title: 'Day 1 · Morning check-in', when: 'June 17 · 8:21 AM', synced: true },
-];
+/** Sample records for the ongoing activity, keyed by session id. */
+export const sampleRecords: Record<string, SessionRecord> = {
+  s1: { status: 'Present', checkIn: '8:21 AM', checkOut: '10:34 AM', synced: true },
+  s1b: { status: 'Late', checkIn: '11:08 AM', checkOut: '12:02 PM', synced: true },
+  s2: { status: 'Incomplete', checkIn: '1:06 PM', synced: true },
+  s3: { status: 'In session', checkIn: '8:12 AM', synced: false },
+};
 
-/** Check point windows, so a typed session code can be matched to its session. */
-export const sessionByCode = (code: string) => allSessions.find((x) => x.shortCode === code.trim().toUpperCase());
+/** Sessions that were attended (checked in and out), so the participant may rate them. */
+export const attended = (r: SessionRecord) => r.status === 'Present' || r.status === 'Late';
+
+/** Whether a session's feedback can be given, and why not. Late counts; no check-out or no check-in does not. */
+export function feedbackGate(r: SessionRecord): { open: boolean; reason: string } {
+  switch (r.status) {
+    case 'Present':
+    case 'Late':
+      return { open: true, reason: '' };
+    case 'In session':
+      return { open: false, reason: 'Opens when you check out' };
+    case 'Upcoming':
+      return { open: false, reason: 'Opens after you attend this session' };
+    case 'Incomplete':
+      return { open: false, reason: 'No check-out recorded, so feedback is closed' };
+    case 'Absent':
+      return { open: false, reason: 'Only participants who attended can give feedback' };
+  }
+}
 
 export const orgAbout = {
   handle: '@prri',
@@ -304,6 +298,17 @@ export const certificateRules = {
   requireReentry: true,
   requireOutput: true,
   release: 'Automatic' as 'Automatic' | 'Manual',
+};
+
+/**
+ * When outputs and the reentry plan open and are due. The organization sets these in the web console,
+ * so the app only shows what it receives.
+ */
+export const submissionRules = {
+  /** Outputs are usually asked for within the day of the session they come from. */
+  output: { opens: 'session' as 'session' | 'activity', due: 'Within the day of the session' },
+  /** The reentry plan is one submission for the whole activity and counts toward the certificate. */
+  reentry: { opens: 'activity' as 'session' | 'activity', due: 'June 26, 2025' },
 };
 
 /** Categories an organization offers participants (participant_category). */

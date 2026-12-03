@@ -2,13 +2,12 @@ import { Ionicons } from '@expo/vector-icons';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useState } from 'react';
 import { ScrollView, StyleSheet, View } from 'react-native';
-import { Text, TextInput } from '@/components/Text';
+import { Text } from '@/components/Text';
 import { useBrand } from '@/components/Brand';
-import { BottomSheet, DateBlock } from '@/components/bits';
+import { AttendanceChip, BottomSheet, DateBlock } from '@/components/bits';
 import { Button, Card, PressableScale } from '@/components/ui';
 import { activitiesOf, agencies as sampleAgencies, dateParts, isRegistered } from '@/data/mock';
-import { attendanceDays } from '@/data/sample';
-import { demoActions, useDemo } from '@/store/demo';
+import { attendanceOf, useDemo } from '@/store/demo';
 import { useStore } from '@/store/AppStore';
 import { colors, radius } from '@/theme';
 
@@ -19,27 +18,11 @@ export default function CheckIn() {
   const agency = agencies.find((a) => a.id === agencyId) ?? sampleAgencies[0];
   const brand = useBrand();
   const demo = useDemo();
-  const [joinCode, setJoinCode] = useState('');
-  const [joinError, setJoinError] = useState<string | null>(null);
   const list = activitiesOf(agency.id).filter((a) => a.status !== 'Completed');
   const [chosen, setChosen] = useState(list.find((a) => a.status === 'Ongoing')?.id ?? list[0]?.id);
   const [picking, setPicking] = useState(false);
   const activity = list.find((a) => a.id === chosen);
-  const today = attendanceDays.find((d) => d.today);
-
-  // Registers for an upcoming activity with its own code (activity.join_code).
-  const joinActivity = () => {
-    const code = joinCode.trim().toUpperCase();
-    const found = list.find((a) => a.joinCode === code);
-    if (!found) return setJoinError('That activity code is not valid. Check it and try again.');
-    if (isRegistered(found, demo.joined)) return setJoinError('You are already registered for this activity.');
-    if (found.capacity && found.capacity.taken >= found.capacity.max) return setJoinError('This activity is full.');
-    demoActions.joinActivity(found.id);
-    setChosen(found.id);
-    setJoinCode('');
-    setJoinError(null);
-    setPicking(false);
-  };
+  const today = activity ? attendanceOf(demo, activity).find((d) => d.today) : undefined;
 
   return (
     <ScrollView contentContainerStyle={{ padding: 16, gap: 14 }} style={{ backgroundColor: colors.bg }}>
@@ -59,7 +42,7 @@ export default function CheckIn() {
           <Ionicons name="scan-outline" size={84} color={brand.primary} />
           <Ionicons name="camera-outline" size={30} color={brand.primary} style={styles.camera} />
         </View>
-        <Text style={styles.scanText}>Scan the QR code of the check point</Text>
+        <Text style={styles.scanText}>Scan the session’s check-in or check-out QR code</Text>
         <Button label="Open scanner" onPress={() => router.push('/scanner')} style={{ alignSelf: 'stretch' }} />
       </View>
 
@@ -68,19 +51,40 @@ export default function CheckIn() {
         <Text style={styles.meta}>Offline scans use saved details; validation syncs later.</Text>
       </Card>
 
-      <Text style={[styles.h, { marginTop: 4 }]}>Today’s attendance</Text>
-      <Card>
-        {(today?.rows ?? []).map((r, i) => (
-          <View key={r.name} style={[styles.row, i > 0 && styles.rowBorder]}>
-            <View style={{ flex: 1, gap: 2 }}>
-              <Text style={styles.period}>{r.name}</Text>
-              <Text style={[styles.meta, r.status === 'Pending sync' && { color: colors.warn }]}>
-                {r.status === 'Not checked in' ? r.note : r.status + ' · ' + r.note}
-              </Text>
-            </View>
+      <Text style={[styles.h, { marginTop: 4 }]}>Today’s sessions</Text>
+      {(today?.rows ?? []).length === 0 && (
+        <Card>
+          <Text style={styles.meta}>No sessions today.</Text>
+        </Card>
+      )}
+      {/* Morning and afternoon apart, and every session shows both scans, even the one still to come. */}
+      {(['AM', 'PM'] as const).map((period) => {
+        const rows = (today?.rows ?? []).filter((r) => r.session.period === period);
+        if (rows.length === 0) return null;
+        return (
+          <View key={period} style={{ gap: 8 }}>
+            <Text style={styles.periodLabel}>{period === 'AM' ? 'Morning (AM)' : 'Afternoon (PM)'}</Text>
+            <Card>
+              {rows.map((r, i) => (
+                <View key={r.session.id} style={[styles.session, i > 0 && styles.rowBorder]}>
+                  <View style={styles.row}>
+                    <View style={{ flex: 1, gap: 2 }}>
+                      <Text style={styles.name}>{r.session.title}</Text>
+                      <Text style={styles.meta}>{r.session.range}</Text>
+                    </View>
+                    <AttendanceChip status={r.record.status} />
+                  </View>
+                  <View style={styles.row}>
+                    <Scan label="CHECK-IN" time={r.record.checkIn} />
+                    <Scan label="CHECK-OUT" time={r.record.checkOut} />
+                  </View>
+                  {!r.record.synced && <Text style={[styles.meta, { color: colors.warn }]}>Saved on this device, not synced yet</Text>}
+                </View>
+              ))}
+            </Card>
           </View>
-        ))}
-      </Card>
+        );
+      })}
 
       <BottomSheet
         visible={picking}
@@ -112,25 +116,19 @@ export default function CheckIn() {
             </PressableScale>
           );
         })}
-        <Text style={[styles.meta, { textAlign: 'center' }]}>Only registered activities are available for check-in.</Text>
-        <Text style={styles.h}>Join with an activity code</Text>
-        <TextInput
-          value={joinCode}
-          onChangeText={(v) => {
-            setJoinCode(v);
-            setJoinError(null);
-          }}
-          placeholder="e.g. PRRI-BW01"
-          placeholderTextColor={colors.muted}
-          autoCapitalize="characters"
-          autoCorrect={false}
-          onSubmitEditing={joinActivity}
-          style={[styles.codeInput, joinError ? { borderColor: colors.danger } : null]}
-        />
-        {joinError && <Text style={[styles.meta, { color: colors.danger }]}>{joinError}</Text>}
-        <Button label="Join activity" variant="soft" disabled={!joinCode.trim()} onPress={joinActivity} />
+        <Text style={[styles.meta, { textAlign: 'center' }]}>Only registered activities are available for check-in. Register from the agency page.</Text>
       </BottomSheet>
     </ScrollView>
+  );
+}
+
+/** One of a session's two scans: its time, or that it has not been made. */
+function Scan({ label, time }: { label: string; time?: string }) {
+  return (
+    <View style={styles.scan}>
+      <Text style={styles.scanLabel}>{label}</Text>
+      <Text style={[styles.scanTime, !time && { color: colors.muted, fontWeight: '400' }]}>{time ?? 'Not yet'}</Text>
+    </View>
   );
 }
 
@@ -145,13 +143,17 @@ const styles = StyleSheet.create({
   frame: { width: 84, height: 84, alignItems: 'center', justifyContent: 'center' },
   camera: { position: 'absolute' },
   scanText: { fontSize: 14, fontWeight: '600', color: colors.text },
-  row: { flexDirection: 'row', gap: 16, paddingVertical: 10, alignItems: 'center' },
+  session: { gap: 8, paddingVertical: 10 },
+  row: { flexDirection: 'row', gap: 10, alignItems: 'center' },
   rowBorder: { borderTopWidth: 1, borderTopColor: colors.border },
-  period: { fontSize: 12, fontWeight: '700', color: colors.text },
+  periodLabel: { fontSize: 12, fontWeight: '700', color: colors.muted },
+  name: { fontSize: 13, fontWeight: '700', color: colors.text },
+  scan: { flex: 1, gap: 2, padding: 8, borderRadius: radius.sm, backgroundColor: colors.bg },
+  scanLabel: { fontSize: 10, fontWeight: '700', color: colors.muted, letterSpacing: 0.4 },
+  scanTime: { fontSize: 13, fontWeight: '700', color: colors.text },
   choice: {
     flexDirection: 'row', alignItems: 'center', gap: 12, padding: 10, borderRadius: radius.md,
     borderWidth: 1, borderColor: colors.border,
   },
-  codeInput: { minHeight: 48, borderWidth: 1, borderColor: colors.border, borderRadius: radius.sm, paddingHorizontal: 14, fontSize: 16, letterSpacing: 1, color: colors.text },
   choiceTitle: { fontSize: 14, fontWeight: '600', color: colors.text },
 });

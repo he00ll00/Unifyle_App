@@ -1,6 +1,21 @@
 import { useSyncExternalStore } from 'react';
 import { activities, Activity, findAgency, user } from '@/data/mock';
-import { attendanceDone, attendanceTotal, certificateRules, materialGroups, NotificationItem, notificationItems, notifications as membershipNotices, OutputKind } from '@/data/sample';
+import {
+  attended,
+  certificateRules,
+  days,
+  feedbackGate,
+  LATE_GRACE_MIN,
+  materialGroups,
+  NotificationItem,
+  notificationItems,
+  notifications as membershipNotices,
+  OutputKind,
+  SampleSession,
+  sampleRecords,
+  SessionRecord,
+  submissionRules,
+} from '@/data/sample';
 
 /**
  * Front-end-only demo state, so buttons show believable results while you click around
@@ -13,13 +28,15 @@ export type Reentry = { values: Record<string, string>; document?: string; statu
 export type Output = { title: string; kind: OutputKind; session?: string };
 
 type DemoState = {
-  /** One feedback form per activity, keyed by activity id. Only asked once the activity is completed. */
-  feedback: Record<string, FeedbackEntry>;
+  /** One feedback form per attended session: activity id → session id → answers. */
+  feedback: Record<string, Record<string, FeedbackEntry>>;
+  /** Check-ins and check-outs made in this demo (sample scans), keyed by session id. */
+  scans: Record<string, SessionRecord>;
   /** Keyed by activity id. */
   reentry: Record<string, Reentry>;
   /** Output submissions, keyed by activity id. */
   outputs: Record<string, Output[]>;
-  /** Activities joined with an activity code, keyed by activity id. */
+  /** Activities the participant registered for, keyed by activity id. */
   joined: Record<string, true>;
   /** Notifications the participant has opened, keyed by notification id. */
   read: Record<string, true>;
@@ -30,7 +47,7 @@ type DemoState = {
 
 const seedOffline: DemoState['offline'] = Object.fromEntries(materialGroups.flatMap((g) => g.items).filter((m) => m.offline).map((m) => [m.id, 'saved' as const]));
 
-let state: DemoState = { feedback: {}, reentry: {}, outputs: {}, joined: {}, read: {}, offline: seedOffline, invitation: 'pending' };
+let state: DemoState = { feedback: {}, scans: {}, reentry: {}, outputs: {}, joined: {}, read: {}, offline: seedOffline, invitation: 'pending' };
 const listeners = new Set<() => void>();
 
 function update(next: DemoState) {
@@ -39,8 +56,29 @@ function update(next: DemoState) {
 }
 
 export const demoActions = {
-  submitFeedback(activityId: string, answers: FeedbackAnswers, anonymous: boolean) {
-    update({ ...state, feedback: { ...state.feedback, [activityId]: { answers, anonymous } } });
+  submitFeedback(activityId: string, sessionId: string, answers: FeedbackAnswers, anonymous: boolean) {
+    update({ ...state, feedback: { ...state.feedback, [activityId]: { ...state.feedback[activityId], [sessionId]: { answers, anonymous } } } });
+  },
+  /**
+   * A sample QR scan for the ongoing activity: checks out of the session you are in, or else checks in
+   * to today's next session. Returns what happened, or null when there is nothing left to scan today.
+   */
+  sampleScan(): { kind: 'in' | 'out'; session: SampleSession; record: SessionRecord } | null {
+    const today = days.find((d) => d.today)?.sessions ?? [];
+    const current = (s: SampleSession) => state.scans[s.id] ?? sampleRecords[s.id] ?? { status: 'Upcoming' as const, synced: true };
+    const inside = today.find((s) => current(s).status === 'In session');
+    if (inside) {
+      const before = current(inside);
+      const late = toMinutes(before.checkIn ?? '') > toMinutes(startOf(inside)) + LATE_GRACE_MIN;
+      const record: SessionRecord = { ...before, status: late ? 'Late' : 'Present', checkOut: endOf(inside), synced: false };
+      update({ ...state, scans: { ...state.scans, [inside.id]: record } });
+      return { kind: 'out', session: inside, record };
+    }
+    const next = today.find((s) => current(s).status === 'Upcoming');
+    if (!next) return null;
+    const record: SessionRecord = { status: 'In session', checkIn: startOf(next), synced: false };
+    update({ ...state, scans: { ...state.scans, [next.id]: record } });
+    return { kind: 'in', session: next, record };
   },
   saveReentry(activityId: string, values: Record<string, string>, document: string | undefined, submit: boolean) {
     update({ ...state, reentry: { ...state.reentry, [activityId]: { values, document, status: submit ? 'submitted' : 'draft' } } });
@@ -73,30 +111,100 @@ export const demoActions = {
   },
 };
 
-export type Requirement = { key: string; label: string; ok: boolean; note: string };
+/* ------------------------------ Attendance and submissions ------------------------------ */
+
+/** "1:06 PM" → minutes after midnight. */
+function toMinutes(t: string) {
+  const m = /(\d+):(\d+)\s*(AM|PM)/i.exec(t);
+  if (!m) return 0;
+  return ((Number(m[1]) % 12) + (m[3].toUpperCase() === 'PM' ? 12 : 0)) * 60 + Number(m[2]);
+}
+const startOf = (s: SampleSession) => s.range.split('–')[0].trim();
+const endOf = (s: SampleSession) => s.range.split('–')[1]?.trim() ?? '';
+
+export type AttendanceRow = { session: SampleSession; record: SessionRecord };
+export type AttendanceDay = { label: string; today?: boolean; rows: AttendanceRow[] };
+
+/** The participant's attendance in an activity, one row per session. Completed activities count as fully attended in this sample. */
+export function attendanceOf(demo: DemoState, activity: Activity): AttendanceDay[] {
+  const recordOf = (s: SampleSession): SessionRecord => {
+    if (activity.status === 'Completed') return { status: 'Present', checkIn: startOf(s), checkOut: endOf(s), synced: true };
+    if (activity.status !== 'Ongoing') return { status: 'Upcoming', synced: true };
+    return demo.scans[s.id] ?? sampleRecords[s.id] ?? { status: 'Upcoming', synced: true };
+  };
+  return days.map((d) => ({ label: d.label, today: activity.status === 'Ongoing' && d.today, rows: d.sessions.map((s) => ({ session: s, record: recordOf(s) })) }));
+}
+
+/** Attendance so far: sessions attended (or being attended) out of all sessions. */
+export function attendancePct(demo: DemoState, activity: Activity) {
+  const rows = attendanceOf(demo, activity).flatMap((d) => d.rows);
+  const done = rows.filter((r) => attended(r.record) || r.record.status === 'In session').length;
+  return { done, total: rows.length, pct: Math.round((done / Math.max(rows.length, 1)) * 100) };
+}
+
+export type FeedbackRow = AttendanceRow & { gate: { open: boolean; reason: string }; entry?: FeedbackEntry };
+
+/** Every session with whether its feedback is open, and the answers if already given. */
+export function feedbackOf(demo: DemoState, activity: Activity) {
+  const rows: FeedbackRow[] = attendanceOf(demo, activity)
+    .flatMap((d) => d.rows)
+    .map((r) => ({ ...r, gate: feedbackGate(r.record), entry: demo.feedback[activity.id]?.[r.session.id] }));
+  const open = rows.filter((r) => r.gate.open);
+  return { rows, open: open.length, answered: open.filter((r) => r.entry).length };
+}
+
+/** Whether the output and reentry plan can be submitted yet, from the organization's rules. */
+export function submissionGates(demo: DemoState, activity: Activity) {
+  const completed = activity.status === 'Completed';
+  const anyAttended = attendanceOf(demo, activity).some((d) => d.rows.some((r) => attended(r.record)));
+  const gate = (opens: 'session' | 'activity') =>
+    opens === 'activity'
+      ? { open: completed, reason: 'Opens after the closing session' }
+      : { open: anyAttended, reason: 'Opens after you attend a session' };
+  return { output: gate(submissionRules.output.opens), reentry: gate(submissionRules.reentry.opens) };
+}
+
+export type Requirement = { key: string; label: string; ok: boolean; note: string; available: boolean };
 export type CertificateState = 'Not eligible' | 'Eligible' | 'Released';
 
-/**
- * Certificate progress for an activity, using the organization's rules (certificate_rule).
- * Completed activities count as fully attended in this sample.
- */
+/** Certificate progress for an activity, using the organization's rules (certificate_rule). */
 export function certificateStatus(demo: DemoState, activity: Activity) {
   const completed = activity.status === 'Completed';
-  const pct = completed ? 100 : Math.round((attendanceDone / attendanceTotal) * 100);
+  const { pct } = attendancePct(demo, activity);
   const output = demo.outputs[activity.id]?.length ?? 0;
   const plan = demo.reentry[activity.id];
+  const fb = feedbackOf(demo, activity);
+  const gates = submissionGates(demo, activity);
 
   const requirements: Requirement[] = [
-    { key: 'attendance', label: `Attendance of at least ${certificateRules.minAttendance}%`, ok: pct >= certificateRules.minAttendance, note: `${pct}% so far` },
+    { key: 'attendance', label: `Attendance of at least ${certificateRules.minAttendance}%`, ok: pct >= certificateRules.minAttendance, note: `${pct}% so far`, available: true },
   ];
   if (certificateRules.requireFeedback) {
-    requirements.push({ key: 'feedback', label: 'Activity feedback', ok: !!demo.feedback[activity.id], note: demo.feedback[activity.id] ? 'Submitted' : 'Not submitted' });
+    requirements.push({
+      key: 'feedback',
+      label: 'Feedback for every attended session',
+      ok: fb.open > 0 && fb.answered === fb.open,
+      note: fb.open ? `${fb.answered} of ${fb.open} answered` : 'Opens after you attend a session',
+      available: fb.open > 0,
+    });
   }
   if (certificateRules.requireReentry) {
-    requirements.push({ key: 'reentry', label: 'Reentry plan', ok: plan?.status === 'submitted', note: plan ? (plan.status === 'submitted' ? 'Submitted' : 'Draft saved') : 'Not submitted' });
+    requirements.push({
+      key: 'reentry',
+      label: 'Reentry plan',
+      ok: plan?.status === 'submitted',
+      note: !gates.reentry.open ? gates.reentry.reason : plan ? (plan.status === 'submitted' ? 'Submitted' : 'Draft saved') : `Due ${submissionRules.reentry.due}`,
+      available: gates.reentry.open,
+    });
   }
   if (certificateRules.requireOutput) {
-    requirements.push({ key: 'output', label: 'Output submission', ok: output > 0, note: output > 0 ? `${output} submitted` : 'Not submitted' });
+    requirements.push({
+      key: 'output',
+      label: 'Output submission',
+      ok: output > 0,
+      note: !gates.output.open ? gates.output.reason : output > 0 ? `${output} submitted` : submissionRules.output.due,
+      available: gates.output.open,
+    });
   }
 
   const eligible = completed && requirements.every((r) => r.ok);

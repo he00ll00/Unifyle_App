@@ -5,7 +5,6 @@ import { useState } from 'react';
 import { ScrollView, StyleSheet, View } from 'react-native';
 import { Text } from '@/components/Text';
 import { AttendanceTab, GoTo, MaterialsTab, OverviewTab, SessionFocus, SessionsTab, SubmissionsTab, TabName, UpdatesTab } from '@/components/ActivityTabs';
-import { AuthField } from '@/components/auth';
 import { useBrand } from '@/components/Brand';
 import { BottomSheet } from '@/components/bits';
 import { HeroArt } from '@/components/HeroArt';
@@ -22,11 +21,12 @@ const TABS: TabName[] = ['Overview', 'Sessions', 'Materials', 'Attendance', 'Sub
 
 /** Activity workspace: front end only, with example info from the design. */
 export default function ActivityWorkspace() {
-  const { agencyId, id } = useLocalSearchParams<{ agencyId: string; id: string }>();
+  const { agencyId, id, tab: startTab } = useLocalSearchParams<{ agencyId: string; id: string; tab?: string }>();
   const activity = activities.find((a) => a.id === id);
   const brand = useBrand();
   const demo = useDemo();
-  const [tab, setTab] = useState<TabName>('Overview');
+  // `tab` lets another screen land here on one tab (the scanner opens Submissions after a check-out).
+  const [tab, setTab] = useState<TabName>(TABS.find((t) => t === startTab) ?? 'Overview');
   const [focus, setFocus] = useState<SessionFocus | null>(null);
   const [materialsFor, setMaterialsFor] = useState('');
   const [options, setOptions] = useState(false);
@@ -35,8 +35,6 @@ export default function ActivityWorkspace() {
   const [certificate, setCertificate] = useState(false);
   const { notify, toast } = useToast();
   const [registerOpen, setRegisterOpen] = useState(false);
-  const [code, setCode] = useState('');
-  const [codeError, setCodeError] = useState<string | undefined>();
   const forms = useSubmissionForms(activity ? [activity] : [], notify);
   const goTo: GoTo = (next, opts) => {
     setTab(next);
@@ -49,15 +47,11 @@ export default function ActivityWorkspace() {
   const registered = isRegistered(activity, demo.joined);
   const cert = certificateStatus(demo, activity);
   const time = overviewOf(activity).schedule.time;
-  const closeRegister = () => {
-    setRegisterOpen(false);
-    setCode('');
-    setCodeError(undefined);
-  };
+  const closeRegister = () => setRegisterOpen(false);
   const register = () => {
-    if (code.trim().toUpperCase() !== (activity.joinCode ?? '').toUpperCase()) {
-      setCodeError('That code does not match this activity. Check it and try again.');
-      return;
+    if (activity.capacity && activity.capacity.taken >= activity.capacity.max) {
+      notify('This activity is full');
+      return closeRegister();
     }
     demoActions.joinActivity(activity.id);
     notify(`You are registered for ${activity.title}`);
@@ -66,7 +60,7 @@ export default function ActivityWorkspace() {
 
   // The one thing to do next, chosen from where the participant stands with this activity
   const primary: { label: string; run: () => void } = !registered
-    ? { label: 'Register with activity code', run: () => setRegisterOpen(true) }
+    ? { label: 'Register for this activity', run: () => setRegisterOpen(true) }
     : activity.status === 'Ongoing'
       ? { label: 'Scan QR to check in', run: () => router.navigate({ pathname: '/org/[agencyId]/checkin', params: { agencyId } }) }
       : activity.status === 'Completed'
@@ -77,7 +71,7 @@ export default function ActivityWorkspace() {
 
   return (
     <View style={{ flex: 1, backgroundColor: colors.bg }}>
-      <ScrollView stickyHeaderIndices={[1]} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled" contentContainerStyle={{ paddingBottom: tab === 'Attendance' ? 130 : 28 }}>
+      <ScrollView stickyHeaderIndices={[1]} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled" contentContainerStyle={{ paddingBottom: tab === 'Attendance' ? 100 : 28 }}>
         {/* 1. Where you stand with this activity, and the one thing to do next */}
         <View>
           <HeroArt height={176} variant="activity">
@@ -156,7 +150,7 @@ export default function ActivityWorkspace() {
           {tab === 'Overview' && <OverviewTab activity={activity} goTo={goTo} open={forms.open} />}
           {tab === 'Sessions' && <SessionsTab focus={focus} onFocus={setFocus} goTo={goTo} notify={notify} />}
           {tab === 'Materials' && <MaterialsTab notify={notify} session={materialsFor} />}
-          {tab === 'Attendance' && <AttendanceTab title={activity.title} />}
+          {tab === 'Attendance' && <AttendanceTab activity={activity} />}
           {tab === 'Submissions' && <SubmissionsTab activity={activity} open={forms.open} onCertificate={() => setCertificate(true)} />}
           {tab === 'Updates' && <UpdatesTab activity={activity} />}
         </View>
@@ -164,8 +158,7 @@ export default function ActivityWorkspace() {
 
       <BottomSheet visible={registerOpen} onClose={closeRegister} title="Register" subtitle={activity.title}>
         <View style={{ gap: 16 }}>
-          <Text style={styles.sheetText}>Type the activity code your agency gave you. It confirms that you are invited to this activity.</Text>
-          <AuthField label="Activity code" value={code} onChangeText={(v) => { setCode(v); setCodeError(undefined); }} error={codeError} placeholder="e.g. PRRI-2025-A" autoCapitalize="characters" autoCorrect={false} returnKeyType="done" onSubmitEditing={register} />
+          <Text style={styles.sheetText}>Confirm that you want to take part in this activity. Your agency will see you on the participant list.</Text>
           <Button label="Register" size="lg" onPress={register} />
         </View>
       </BottomSheet>
@@ -173,7 +166,6 @@ export default function ActivityWorkspace() {
       {tab === 'Attendance' && (
         <View style={styles.sticky}>
           <Button label="Scan QR Code" onPress={() => router.navigate({ pathname: '/org/[agencyId]/checkin', params: { agencyId } })} />
-          <Text style={styles.stickyText}>Scan the QR code displayed at the training hall entrance.</Text>
         </View>
       )}
 
@@ -208,7 +200,7 @@ export default function ActivityWorkspace() {
           </View>
           <View style={{ flex: 1 }}>
             <Text style={styles.optTitle}>Copy activity link</Text>
-            <Text style={styles.meta}>Demo action · nothing is copied</Text>
+            <Text style={styles.meta}>Share it with others</Text>
           </View>
           <Ionicons name="chevron-forward" size={16} color={colors.muted} />
         </PressableScale>
@@ -220,7 +212,7 @@ export default function ActivityWorkspace() {
           ['Capacity', activity.capacity ? `${activity.capacity.taken} of ${activity.capacity.max} slots taken` : '42 of 50 slots taken'],
           ['Activity type', activity.category],
           ['Status', activity.status],
-          ['Min. attendance', `${certificateRules.minAttendance}% of check points`],
+          ['Min. attendance', `${certificateRules.minAttendance}% of sessions`],
           ['Required for certificate', ['Feedback', 'Reentry plan', 'Output'].filter((_, i) => [certificateRules.requireFeedback, certificateRules.requireReentry, certificateRules.requireOutput][i]).join(', ')],
           ['Certificate release', certificateRules.release],
         ].map(([k, v]) => (

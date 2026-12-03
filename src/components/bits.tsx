@@ -34,6 +34,26 @@ export function StatusPill({ label, tone }: { label: string; tone: 'ok' | 'warn'
   );
 }
 
+/** Solid attendance chip (filled colour, short label), one per session row. */
+const ATTENDANCE_CHIP = {
+  Present: ['#22C55E', '#FFFFFF'],
+  Late: ['#FACC15', '#713F12'],
+  Incomplete: ['#FB923C', '#FFFFFF'],
+  Absent: ['#F87171', '#FFFFFF'],
+  'In session': ['#2f5fcc', '#FFFFFF'],
+  Upcoming: [colors.border, colors.muted],
+} as const;
+export type AttendanceChipStatus = keyof typeof ATTENDANCE_CHIP;
+
+export function AttendanceChip({ status }: { status: AttendanceChipStatus }) {
+  const [bg, fg] = ATTENDANCE_CHIP[status];
+  return (
+    <View style={[styles.solidChip, { backgroundColor: bg }]}>
+      <Text style={[styles.solidChipText, { color: fg }]}>{status}</Text>
+    </View>
+  );
+}
+
 /**
  * Bottom sheet over the current screen. The dark backdrop fades in by itself while the panel
  * glides up, so the whole screen never slides (a plain `slide` Modal moves the backdrop too).
@@ -276,6 +296,8 @@ const styles = StyleSheet.create({
   dateDay: { fontSize: 18, fontWeight: '700', lineHeight: 22 },
   pill: { paddingHorizontal: 10, paddingVertical: 3, borderRadius: radius.pill },
   pillText: { fontSize: 12, fontWeight: '700' },
+  solidChip: { minWidth: 64, alignItems: 'center', paddingHorizontal: 10, paddingVertical: 4, borderRadius: radius.sm },
+  solidChipText: { fontSize: 11, fontWeight: '700' },
   backdrop: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(15,23,42,0.45)' },
   sheetLayer: { flex: 1, justifyContent: 'flex-end' },
   sheet: {

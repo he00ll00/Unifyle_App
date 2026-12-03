@@ -4,7 +4,6 @@ import { router, useLocalSearchParams } from 'expo-router';
 import { useState } from 'react';
 import { FlatList, Linking, Share, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { AuthField } from '@/components/auth';
 import { BottomSheet } from '@/components/bits';
 import { useBrand } from '@/components/Brand';
 import { HeroArt } from '@/components/HeroArt';
@@ -48,8 +47,6 @@ export default function OrgPage() {
   const [filter, setFilter] = useState<(typeof FILTERS)[number]>('Upcoming');
   const [subscribed, setSubscribed] = useState(true);
   const [registering, setRegistering] = useState<Activity | null>(null);
-  const [code, setCode] = useState('');
-  const [codeError, setCodeError] = useState<string | undefined>();
 
   const all = [...activitiesOf(agency.id)].sort((a, b) => RANK[a.status] - RANK[b.status]);
   const data = all.filter((a) => (filter === 'All' ? true : filter === 'Past' ? a.status === 'Completed' : a.status !== 'Completed'));
@@ -64,16 +61,12 @@ export default function OrgPage() {
       notify('Could not open sharing');
     }
   };
-  const closeRegister = () => {
-    setRegistering(null);
-    setCode('');
-    setCodeError(undefined);
-  };
+  const closeRegister = () => setRegistering(null);
   const register = () => {
     if (!registering) return;
-    if (code.trim().toUpperCase() !== (registering.joinCode ?? '').toUpperCase()) {
-      setCodeError('That code does not match this activity. Check it and try again.');
-      return;
+    if (registering.capacity && registering.capacity.taken >= registering.capacity.max) {
+      notify('This activity is full');
+      return closeRegister();
     }
     demoActions.joinActivity(registering.id);
     notify(`You are registered for ${registering.title}`);
@@ -169,8 +162,7 @@ export default function OrgPage() {
   const sheet = (
     <BottomSheet visible={registering !== null} onClose={closeRegister} title="Register" subtitle={registering?.title}>
       <View style={{ gap: 16 }}>
-        <Text style={s.sheetText}>Type the activity code your agency gave you. It confirms that you are invited to this activity.</Text>
-        <AuthField label="Activity code" value={code} onChangeText={(v) => { setCode(v); setCodeError(undefined); }} error={codeError} placeholder="e.g. PRRI-2025-A" autoCapitalize="characters" autoCorrect={false} returnKeyType="done" onSubmitEditing={register} />
+        <Text style={s.sheetText}>Confirm that you want to take part in this activity. Your agency will see you on the participant list.</Text>
         <Button label="Register" size="lg" onPress={register} />
       </View>
     </BottomSheet>

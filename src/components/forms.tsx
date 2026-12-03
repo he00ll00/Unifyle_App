@@ -8,8 +8,8 @@ import { StatusPill } from '@/components/bits';
 import { Text, TextInput } from '@/components/Text';
 import { Button, Card, Chip, PressableScale } from '@/components/ui';
 import type { Activity } from '@/data/mock';
-import { allSessions, certificateRules, feedbackForm, OutputKind, outputKinds, reentryFields } from '@/data/sample';
-import { demoActions, FeedbackAnswers, useDemo } from '@/store/demo';
+import { allSessions, feedbackForm, OutputKind, outputKinds, reentryFields } from '@/data/sample';
+import { certificateStatus, demoActions, FeedbackAnswers, feedbackOf, submissionGates, useDemo } from '@/store/demo';
 import { colors, radius } from '@/theme';
 
 type Notify = (message: string) => void;
@@ -126,18 +126,39 @@ function AnswerInput({ value, onChangeText, placeholder, lines, editable = true 
 
 /* ------------------------------ Activity feedback ------------------------------ */
 
-/** Feedback form for a completed activity. The questions come from `feedbackForm` (set by the organization). */
-function FeedbackForm({ visible, onClose, activities, activityId, notify }: { visible: boolean; onClose: () => void; activities: Activity[]; activityId: string; notify: Notify }) {
+/**
+ * Feedback for one attended session. The questions come from `feedbackForm` (the organization's form for that day),
+ * and the answers are grouped by session so each resource person sees the ratings for their own session.
+ */
+function FeedbackForm({
+  visible,
+  onClose,
+  activities,
+  activityId,
+  sessionId,
+  notify,
+}: {
+  visible: boolean;
+  onClose: () => void;
+  activities: Activity[];
+  activityId: string;
+  sessionId?: string;
+  notify: Notify;
+}) {
   const brand = useBrand();
   const demo = useDemo();
   const [picked, setPicked] = useState<string | null>(null);
+  const [pickedSession, setPickedSession] = useState<string | null>(null);
   const [answers, setAnswers] = useState<FeedbackAnswers>({});
   const [anonymous, setAnonymous] = useState(false);
   const [tried, setTried] = useState(false);
 
   const aid = picked ?? activityId;
   const activity = activities.find((a) => a.id === aid) ?? activities[0];
-  const sent = activity ? demo.feedback[activity.id] : undefined;
+  const openRows = activity ? feedbackOf(demo, activity).rows.filter((r) => r.gate.open) : [];
+  const sid = pickedSession ?? (picked ? undefined : sessionId) ?? (openRows.find((r) => !r.entry) ?? openRows[0])?.session.id;
+  const row = openRows.find((r) => r.session.id === sid);
+  const sent = row?.entry;
   const shown = sent?.answers ?? answers;
   const isEmpty = (id: string) => shown[id] === undefined || shown[id] === '';
   const missing = (id: string) => tried && !sent && feedbackForm.questions.some((q) => q.id === id && q.required && !answers[id]);
@@ -150,14 +171,15 @@ function FeedbackForm({ visible, onClose, activities, activityId, notify }: { vi
   const close = () => {
     onClose();
     setPicked(null);
+    setPickedSession(null);
     reset();
   };
 
   const submit = () => {
-    if (!activity) return;
+    if (!activity || !row) return;
     setTried(true);
     if (feedbackForm.questions.some((q) => q.required && !answers[q.id])) return;
-    demoActions.submitFeedback(activity.id, answers, anonymous);
+    demoActions.submitFeedback(activity.id, row.session.id, answers, anonymous);
     notify('Feedback submitted. Thank you!');
     close();
   };
@@ -166,9 +188,11 @@ function FeedbackForm({ visible, onClose, activities, activityId, notify }: { vi
     <FormModal
       visible={visible}
       onClose={close}
-      title="Feedback form"
+      title="Session feedback"
       footer={
-        sent ? (
+        !row ? (
+          <Button label="Close" variant="soft" onPress={close} />
+        ) : sent ? (
           <Button label="Close" variant="soft" onPress={close} />
         ) : (
           <View style={{ flexDirection: 'row', gap: 10 }}>
@@ -178,23 +202,50 @@ function FeedbackForm({ visible, onClose, activities, activityId, notify }: { vi
         )
       }
     >
-      <FormHeader title={feedbackForm.title} note={feedbackForm.intro}>
-        <View style={styles.row}>
-          {sent ? <StatusPill label="Submitted" tone="ok" /> : <Text style={[styles.hint, { color: colors.danger }]}>* Required</Text>}
-        </View>
+      <FormHeader title={row?.session.title ?? 'Session feedback'} note={row ? `${row.session.date} · ${row.session.speaker}. ${feedbackForm.intro}` : feedbackForm.intro}>
+        {row && (
+          <View style={styles.row}>
+            {sent ? <StatusPill label="Submitted" tone="ok" /> : <Text style={[styles.hint, { color: colors.danger }]}>* Required</Text>}
+          </View>
+        )}
       </FormHeader>
 
-      <Dropdown
-        label="Activity"
-        value={activity?.id ?? ''}
-        onChange={(v) => {
-          setPicked(v);
-          reset();
-        }}
-        options={activities.map((a) => ({ value: a.id, label: a.title, note: demo.feedback[a.id] ? 'Submitted' : a.dates }))}
-      />
+      {activities.length > 1 && (
+        <Dropdown
+          label="Activity"
+          value={activity?.id ?? ''}
+          onChange={(v) => {
+            setPicked(v);
+            setPickedSession(null);
+            reset();
+          }}
+          options={activities.map((a) => {
+            const fb = feedbackOf(demo, a);
+            return { value: a.id, label: a.title, note: fb.open ? `${fb.answered} of ${fb.open} sessions answered` : 'No attended sessions yet' };
+          })}
+        />
+      )}
 
-      {feedbackForm.questions.map((q) => (
+      {openRows.length > 0 && (
+        <Dropdown
+          label="Session"
+          value={sid ?? ''}
+          onChange={(v) => {
+            setPickedSession(v);
+            reset();
+          }}
+          options={openRows.map((r) => ({ value: r.session.id, label: r.session.title, note: r.entry ? 'Submitted' : `${r.session.date} · ${r.record.status}` }))}
+        />
+      )}
+
+      {!row && (
+        <Card style={{ gap: 4 }}>
+          <Text style={styles.q}>No session to rate yet</Text>
+          <Text style={styles.hint}>Feedback opens for each session once you check out of it.</Text>
+        </Card>
+      )}
+
+      {row && feedbackForm.questions.map((q) => (
         <Question key={q.id} label={q.label} required={q.required} error={missing(q.id)}>
           {q.type === 'rating' && (
             <View style={{ gap: 8 }}>
@@ -256,7 +307,7 @@ function FeedbackForm({ visible, onClose, activities, activityId, notify }: { vi
         </Question>
       ))}
 
-      {feedbackForm.anonymousAllowed && (
+      {row && feedbackForm.anonymousAllowed && (
         <Card style={styles.anon}>
           <View style={{ flex: 1 }}>
             <Text style={styles.q}>Send anonymously</Text>
@@ -532,10 +583,14 @@ function OutputForm({ visible, onClose, activities, activityId, notify }: { visi
 
 /* ------------------------------ Hook that hosts the forms ------------------------------ */
 
-type Open = { kind: 'feedback' | 'reentry' | 'outputs'; activityId: string } | null;
+type Open = { kind: 'feedback' | 'reentry' | 'outputs'; activityId: string; sessionId?: string } | null;
 
-/** Opens the three forms from any screen. `activities` are the ones the forms may pick from. */
+/**
+ * Opens the three forms from any screen. `activities` are the ones the forms may pick from; each form
+ * only offers the activities where it is open (an output after a session, the reentry plan after the activity).
+ */
 export function useSubmissionForms(activities: Activity[], notify: Notify) {
+  const demo = useDemo();
   const [open, setOpen] = useState<Open>(null);
   const [last, setLast] = useState<NonNullable<Open>>({ kind: 'feedback', activityId: activities[0]?.id ?? '' });
   const show = (next: NonNullable<Open>) => {
@@ -545,16 +600,18 @@ export function useSubmissionForms(activities: Activity[], notify: Notify) {
   const close = () => setOpen(null);
 
   const opener = {
-    feedback: (activityId: string) => show({ kind: 'feedback', activityId }),
+    feedback: (activityId: string, sessionId?: string) => show({ kind: 'feedback', activityId, sessionId }),
     reentry: (activityId: string) => show({ kind: 'reentry', activityId }),
     outputs: (activityId: string) => show({ kind: 'outputs', activityId }),
   };
+  const reentryList = activities.filter((a) => submissionGates(demo, a).reentry.open);
+  const outputList = activities.filter((a) => submissionGates(demo, a).output.open);
 
   const node = (
     <>
-      <FeedbackForm visible={open?.kind === 'feedback'} onClose={close} activities={activities} activityId={last.activityId} notify={notify} />
-      <ReentryForm visible={open?.kind === 'reentry'} onClose={close} activities={activities} activityId={last.activityId} notify={notify} />
-      <OutputForm visible={open?.kind === 'outputs'} onClose={close} activities={activities} activityId={last.activityId} notify={notify} />
+      <FeedbackForm visible={open?.kind === 'feedback'} onClose={close} activities={activities} activityId={last.activityId} sessionId={last.sessionId} notify={notify} />
+      <ReentryForm visible={open?.kind === 'reentry'} onClose={close} activities={reentryList} activityId={last.activityId} notify={notify} />
+      <OutputForm visible={open?.kind === 'outputs'} onClose={close} activities={outputList} activityId={last.activityId} notify={notify} />
     </>
   );
   return { open: opener, node };
@@ -564,64 +621,44 @@ export type FormOpener = ReturnType<typeof useSubmissionForms>['open'];
 
 /* ------------------------------ Checklist ------------------------------ */
 
+const FORM_FOR = { feedback: 'feedback', reentry: 'reentry', output: 'outputs' } as const;
+
 /**
- * Feedback, reentry plan and output submission for one activity, each with a check mark once done.
- * They only open once the activity is completed (`locked` until then).
+ * Session feedback, output submission and reentry plan for one activity, each with a check mark once done.
+ * Each opens on its own: feedback per attended session, the output after a session, the reentry plan after the activity.
  */
-export function ChecklistRows({ activity, open, locked }: { activity: Activity; open: FormOpener; locked: boolean }) {
+export function ChecklistRows({ activity, open }: { activity: Activity; open: FormOpener }) {
   const brand = useBrand();
   const demo = useDemo();
-  const plan = demo.reentry[activity.id];
-  const outputs = demo.outputs[activity.id]?.length ?? 0;
-  const lockedNote = 'Opens after the activity';
-
-  const rows = [
-    {
-      key: 'feedback',
-      label: 'Activity feedback',
-      done: !!demo.feedback[activity.id],
-      note: locked ? lockedNote : demo.feedback[activity.id] ? 'Submitted' : 'Not submitted',
-      onPress: () => open.feedback(activity.id),
-    },
-    {
-      key: 'reentry',
-      label: 'Reentry plan',
-      done: plan?.status === 'submitted',
-      note: locked ? lockedNote : plan ? (plan.status === 'submitted' ? 'Submitted' : 'Draft saved') : 'Not started',
-      onPress: () => open.reentry(activity.id),
-    },
-    {
-      key: 'outputs',
-      label: 'Output submission',
-      done: outputs > 0,
-      note: locked ? lockedNote : outputs > 0 ? `${outputs} submitted` : certificateRules.requireOutput ? 'Required for the certificate' : 'Optional',
-      onPress: () => open.outputs(activity.id),
-    },
-  ];
+  const rows = certificateStatus(demo, activity).requirements.filter((r) => r.key !== 'attendance');
 
   return (
     <View>
-      {rows.map((r, i) => (
-        <PressableScale
-          key={r.key}
-          scaleTo={0.98}
-          accessibilityRole="button"
-          disabled={locked}
-          onPress={r.onPress}
-          style={[styles.checkRow, i > 0 && styles.checkBorder]}
-        >
-          <Ionicons
-            name={locked ? 'lock-closed-outline' : r.done ? 'checkmark-circle' : 'ellipse-outline'}
-            size={22}
-            color={r.done && !locked ? brand.primary : colors.icon}
-          />
-          <View style={{ flex: 1 }}>
-            <Text style={styles.rowTitle}>{r.label}</Text>
-            <Text style={styles.hint}>{r.note}</Text>
-          </View>
-          {!locked && <Ionicons name="chevron-forward" size={16} color={colors.muted} />}
-        </PressableScale>
-      ))}
+      {rows.map((r, i) => {
+        const locked = !r.available;
+        const form = FORM_FOR[r.key as keyof typeof FORM_FOR];
+        return (
+          <PressableScale
+            key={r.key}
+            scaleTo={0.98}
+            accessibilityRole="button"
+            disabled={locked}
+            onPress={() => open[form](activity.id)}
+            style={[styles.checkRow, i > 0 && styles.checkBorder]}
+          >
+            <Ionicons
+              name={locked ? 'lock-closed-outline' : r.ok ? 'checkmark-circle' : 'ellipse-outline'}
+              size={22}
+              color={r.ok && !locked ? brand.primary : colors.icon}
+            />
+            <View style={{ flex: 1 }}>
+              <Text style={styles.rowTitle}>{r.label}</Text>
+              <Text style={styles.hint}>{r.note}</Text>
+            </View>
+            {!locked && <Ionicons name="chevron-forward" size={16} color={colors.muted} />}
+          </PressableScale>
+        );
+      })}
     </View>
   );
 }

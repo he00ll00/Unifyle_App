@@ -26,15 +26,10 @@ export type ActivityUpdate = { id: string; title: string; body: string; when: st
 export function activityExtras(a: Activity) {
   const short = (findAgency(a.agencyId)?.short ?? 'agency').toLowerCase();
   return {
-    bring: ['A valid ID', 'Boots and a hat for the field sessions', 'A water bottle and a notebook'],
     contact: {
       role: 'Activity coordinator',
       email: `training@${short}.gov.ph`,
       note: 'Write to the coordinator for questions about the schedule, the venue or your registration.',
-    },
-    directions: {
-      address: a.venue,
-      tip: 'The registration desk is at the main entrance. It opens 30 minutes before the first session.',
     },
     updates: [
       { id: 'u1', title: 'Bring boots and a hat', body: 'Tomorrow’s practicum is outdoors. Please wear closed shoes and bring a hat and drinking water.', when: 'Today, 8:15 AM', from: 'Activity coordinator' },

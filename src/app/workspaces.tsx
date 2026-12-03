@@ -26,13 +26,15 @@ const FOLDER =
 /** One organization shown as a folder: blue-to-color gradient, white text, "…" at the top-right. */
 function FolderCard({ agency, onPress, onMenu }: { agency: Agency; onPress: () => void; onMenu: () => void }) {
   const id = `g-${agency.id}`;
+  // The "…" button is a sibling laid over the folder, not inside it: a button inside a button is invalid on the web.
   return (
+    <View style={styles.cardWrap}>
     <PressableScale
       scaleTo={0.97}
       accessibilityRole="button"
       accessibilityLabel={`Open ${agency.name}`}
       onPress={onPress}
-      style={styles.cardWrap}
+      style={{ flex: 1 }}
     >
       {/* The folder's shadow sits on a plain body-shaped view behind the drawing. */}
       <View style={styles.cardShadow} />
@@ -53,15 +55,6 @@ function FolderCard({ agency, onPress, onMenu }: { agency: Agency; onPress: () =
           <Ellipse cx={314.5} cy={45.6} rx={2.5} ry={2.59} fill="#FFFFFF" />
           <Ellipse cx={321.4} cy={45.7} rx={2.5} ry={2.59} fill="#FFFFFF" />
         </Svg>
-        <PressableScale
-          accessibilityRole="button"
-          accessibilityLabel={`More options for ${agency.name}`}
-          onPress={onMenu}
-          scaleTo={0.9}
-          style={styles.dotsHit}
-        >
-          <View />
-        </PressableScale>
         <View style={styles.cardText} pointerEvents="none">
           <Text style={styles.short}>{agency.short}</Text>
           <Text style={styles.agency} numberOfLines={2}>
@@ -75,6 +68,16 @@ function FolderCard({ agency, onPress, onMenu }: { agency: Agency; onPress: () =
         </View>
       </View>
     </PressableScale>
+      <PressableScale
+        accessibilityRole="button"
+        accessibilityLabel={`More options for ${agency.name}`}
+        onPress={onMenu}
+        scaleTo={0.9}
+        style={styles.dotsHit}
+      >
+        <View />
+      </PressableScale>
+    </View>
   );
 }
 
