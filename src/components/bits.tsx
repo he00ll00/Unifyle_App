@@ -36,10 +36,10 @@ export function StatusPill({ label, tone }: { label: string; tone: 'ok' | 'warn'
 /** Solid attendance chip (filled colour, short label), one per session row. */
 const ATTENDANCE_CHIP = {
   Present: ['#22C55E', '#FFFFFF'],
-  Late: ['#FACC15', '#713F12'],
   Incomplete: ['#FB923C', '#FFFFFF'],
   Absent: ['#F87171', '#FFFFFF'],
   'In session': ['#2f5fcc', '#FFFFFF'],
+  Open: ['#2f5fcc', '#FFFFFF'],
   Upcoming: [colors.border, colors.muted],
 } as const;
 export type AttendanceChipStatus = keyof typeof ATTENDANCE_CHIP;
@@ -74,16 +74,22 @@ export function BottomSheet({
   const [shown, setShown] = useState(visible);
   if (visible && !shown) setShown(true);
   const [t] = useState(() => new Animated.Value(0));
-
+  const [slide] = useState(() => t.interpolate({ inputRange: [0, 1], outputRange: [60, 0] }));
   useEffect(() => {
+    let reopened = false;
     Animated.timing(t, {
       toValue: visible ? 1 : 0,
       duration: visible ? 260 : 180,
       easing: Easing.out(Easing.cubic),
       useNativeDriver: true,
-    }).start(({ finished }) => {
-      if (finished && !visible) setShown(false);
+    }).start(() => {
+      // Unmount even when the closing animation was cut short (the screen behind re-rendering can stop it on
+      // Android); otherwise the sheet stays on screen although it was closed.
+      if (!visible && !reopened) setShown(false);
     });
+    return () => {
+      reopened = true;
+    };
   }, [visible, t]);
 
   return (
@@ -99,7 +105,7 @@ export function BottomSheet({
         <Animated.View
           style={[
             styles.sheet,
-            { opacity: t, transform: [{ translateY: t.interpolate({ inputRange: [0, 1], outputRange: [60, 0] }) }] },
+            { opacity: t, transform: [{ translateY: slide }] },
           ]}
         >
           <View style={styles.handle} />

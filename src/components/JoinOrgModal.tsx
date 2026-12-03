@@ -4,7 +4,6 @@ import { Modal, Platform, Pressable, StyleSheet, View } from 'react-native';
 import { KeyboardAvoiding } from '@/components/keyboard';
 import { Text, TextInput } from '@/components/Text';
 import { Button, Chip } from '@/components/ui';
-import { participantCategories } from '@/data/sample';
 import { useStore } from '@/store/AppStore';
 import { colors, radius, shadow } from '@/theme';
 
@@ -14,9 +13,10 @@ export function JoinOrgModal({ visible, onClose }: { visible: boolean; onClose: 
   const [code, setCode] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [added, setAdded] = useState<string | null>(null);
-  // Codes without a preset category ask the participant to pick one.
-  const [askCategory, setAskCategory] = useState(false);
+  // Codes without a preset category ask the participant to pick one of the organization's categories.
+  const [categories, setCategories] = useState<string[] | null>(null);
   const [category, setCategory] = useState('');
+  const [busy, setBusy] = useState(false);
 
   const close = () => {
     onClose();
@@ -25,7 +25,7 @@ export function JoinOrgModal({ visible, onClose }: { visible: boolean; onClose: 
       setCode('');
       setError(null);
       setAdded(null);
-      setAskCategory(false);
+      setCategories(null);
       setCategory('');
     }, 200);
   };
@@ -38,16 +38,19 @@ export function JoinOrgModal({ visible, onClose }: { visible: boolean; onClose: 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [added]);
 
-  const submit = () => {
-    const res = joinAgency(code, category || undefined);
+  const submit = async () => {
+    if (busy || !code.trim()) return;
+    if (categories && !category) return setError('Choose which best describes you.');
+    setBusy(true);
+    const res = await joinAgency(code, category || undefined);
+    setBusy(false);
     if (res.ok) {
       setError(null);
       setAdded(res.agency.name);
-    } else if (res.needsCategory) {
-      setAskCategory(true);
+    } else if (res.categories) {
+      setCategories(res.categories);
       setError(category ? res.error : null);
     } else {
-      setAskCategory(false);
       setError(res.error);
     }
   };
@@ -76,7 +79,7 @@ export function JoinOrgModal({ visible, onClose }: { visible: boolean; onClose: 
                 onChangeText={(t) => {
                   setCode(t);
                   setError(null);
-                  setAskCategory(false);
+                  setCategories(null);
                   setCategory('');
                 }}
                 placeholder="Input code"
@@ -88,11 +91,11 @@ export function JoinOrgModal({ visible, onClose }: { visible: boolean; onClose: 
                 onSubmitEditing={submit}
                 style={[styles.input, error ? { borderColor: colors.danger } : null]}
               />
-              {askCategory && (
+              {categories && (
                 <View style={{ gap: 8 }}>
                   <Text style={styles.body}>Which best describes you?</Text>
                   <View style={styles.cats}>
-                    {participantCategories.map((c) => (
+                    {categories.map((c) => (
                       <Chip key={c} label={c} active={category === c} onPress={() => { setCategory(c); setError(null); }} />
                     ))}
                   </View>
@@ -101,7 +104,7 @@ export function JoinOrgModal({ visible, onClose }: { visible: boolean; onClose: 
               {error && <Text style={styles.error}>{error}</Text>}
               <View style={styles.actions}>
                 <Button label="Cancel" variant="soft" onPress={close} style={{ flex: 1 }} />
-                <Button label="Add" onPress={submit} disabled={!code.trim()} style={{ flex: 1 }} />
+                <Button label={busy ? 'Adding…' : 'Add'} onPress={submit} disabled={!code.trim() || busy} style={{ flex: 1 }} />
               </View>
             </>
           )}

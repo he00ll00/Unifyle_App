@@ -1,6 +1,6 @@
 import { router } from 'expo-router';
 import { useEffect, useState } from 'react';
-import { AccessibilityInfo, Image, Pressable, StyleSheet, useWindowDimensions, View } from 'react-native';
+import { AccessibilityInfo, ActivityIndicator, Image, Pressable, StyleSheet, useWindowDimensions, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AuthField } from '@/components/auth';
 import { BottomSheet } from '@/components/bits';
@@ -8,6 +8,8 @@ import { KeyboardAwareScrollView } from '@/components/keyboard';
 import { Logo } from '@/components/Logo';
 import { Text } from '@/components/Text';
 import { Button, PressableScale } from '@/components/ui';
+import { errorText } from '@/lib/api';
+import { useStore } from '@/store/AppStore';
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const SIGN_IN_BACKGROUND = require('../../assets/unifyle-sign-in-bg.png');
@@ -32,34 +34,39 @@ export default function LoginView({ intro = false }: { intro?: boolean }) {
     };
   }, [playing]);
 
+  const { status, signIn: startSession } = useStore();
+  const [busy, setBusy] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+
+  // Someone already signed in goes straight to their workspaces once the intro has played.
+  useEffect(() => {
+    if (!playing && status === 'ready') router.replace('/workspaces');
+  }, [playing, status]);
+
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [errors, setErrors] = useState<{ email?: string; password?: string }>({});
   const [forgot, setForgot] = useState(false);
-  const [resetEmail, setResetEmail] = useState('');
-  const [resetError, setResetError] = useState<string | undefined>();
-  const [sent, setSent] = useState(false);
 
-  const signIn = () => {
+  const signIn = async () => {
+    if (busy) return;
     const next: { email?: string; password?: string } = {};
     if (!email.trim()) next.email = 'Enter your email address.';
     else if (!EMAIL_PATTERN.test(email.trim())) next.email = 'That email doesn’t look right.';
     if (!password) next.password = 'Enter your password.';
     setErrors(next);
-    if (!next.email && !next.password) router.replace('/workspaces');
-  };
-  const sendReset = () => {
-    if (!EMAIL_PATTERN.test(resetEmail.trim())) {
-      setResetError('Enter the email address you signed up with.');
-      return;
+    setFormError(null);
+    if (next.email || next.password) return;
+    setBusy(true);
+    try {
+      await startSession(email, password);
+      router.replace('/workspaces');
+    } catch (e) {
+      const message = errorText(e);
+      setFormError(/invalid credentials/i.test(message) ? 'Wrong email or password. Check them and try again.' : message);
+    } finally {
+      setBusy(false);
     }
-    setResetError(undefined);
-    setSent(true);
-  };
-  const closeForgot = () => {
-    setForgot(false);
-    setSent(false);
-    setResetError(undefined);
   };
 
   if (playing) {
@@ -138,9 +145,14 @@ export default function LoginView({ intro = false }: { intro?: boolean }) {
                 <Text style={s.link}>Forgot password?</Text>
               </Pressable>
             </View>
-            <PressableScale accessibilityRole="button" onPress={signIn} style={s.submit}>
+            {formError ? (
+              <Text style={s.formError} accessibilityLiveRegion="polite">
+                {formError}
+              </Text>
+            ) : null}
+            <PressableScale accessibilityRole="button" accessibilityState={{ busy, disabled: busy }} disabled={busy} onPress={signIn} style={[s.submit, busy && { opacity: 0.8 }]}>
               <Image source={SIGN_IN_BUTTON} resizeMode="stretch" style={s.artwork} accessible={false} />
-              <Text style={s.submitText}>Sign in</Text>
+              {busy ? <ActivityIndicator color="#fff" /> : <Text style={s.submitText}>Sign in</Text>}
             </PressableScale>
           </View>
 
@@ -153,30 +165,13 @@ export default function LoginView({ intro = false }: { intro?: boolean }) {
         </View>
       </KeyboardAwareScrollView>
 
-      <BottomSheet visible={forgot} onClose={closeForgot} title="Reset your password">
-        {sent ? (
-          <Text style={s.sub}>Check your inbox. A reset link was sent (sample).</Text>
-        ) : (
-          <View style={{ gap: 16 }}>
-            <AuthField
-              label="Email address"
-              value={resetEmail}
-              onChangeText={(v) => {
-                setResetEmail(v);
-                setResetError(undefined);
-              }}
-              error={resetError}
-              placeholder="name@email.com"
-              autoCapitalize="none"
-              autoCorrect={false}
-              keyboardType="email-address"
-              textContentType="emailAddress"
-              returnKeyType="done"
-              onSubmitEditing={sendReset}
-            />
-            <Button label="Send reset link" size="lg" onPress={sendReset} />
-          </View>
-        )}
+      <BottomSheet visible={forgot} onClose={() => setForgot(false)} title="Forgot your password?">
+        <View style={{ gap: 16 }}>
+          <Text style={s.sheetText}>
+            Ask the organization you joined to reset it. Their staff can give you a temporary password from the UniFyle console, and you can change it in Profile after you sign in.
+          </Text>
+          <Button label="OK" size="lg" onPress={() => setForgot(false)} />
+        </View>
       </BottomSheet>
     </View>
   );
@@ -202,4 +197,6 @@ const s = StyleSheet.create({
   newHere: { marginTop: 10, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'center', columnGap: 8 },
   prompt: { fontSize: 14, color: '#525E70' },
   accountLink: { justifyContent: 'center', minHeight: 44 },
+  formError: { fontSize: 14, lineHeight: 20, color: '#B42318', textAlign: 'center' },
+  sheetText: { fontSize: 15, lineHeight: 22, color: '#525E70' },
 });

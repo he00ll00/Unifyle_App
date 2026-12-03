@@ -1,75 +1,121 @@
 import { Ionicons } from '@expo/vector-icons';
+import { CameraView, useCameraPermissions } from 'expo-camera';
 import { router } from 'expo-router';
-import { useEffect, useState } from 'react';
-import { Pressable, StyleSheet, View } from 'react-native';
+import { useEffect, useRef, useState } from 'react';
+import { ActivityIndicator, Linking, Pressable, StyleSheet, View } from 'react-native';
 import { Text } from '@/components/Text';
 import { Button } from '@/components/ui';
-import { demoActions } from '@/store/demo';
+import { errorText } from '@/lib/api';
+import { useStore } from '@/store/AppStore';
 import { colors } from '@/theme';
 
-/** The ongoing sample activity the sample scans belong to. */
-const SAMPLE = { agencyId: 'prri', id: 'rubber-tapping' };
-
-type Result = ReturnType<typeof demoActions.sampleScan> | 'none';
+type Result = {
+  kind: 'ok' | 'queued' | 'error';
+  message: string;
+  /** Set after a check-out that reached the server, to offer that activity's feedback. */
+  checkedOut?: { agencyId: string; id: string };
+} | null;
 
 /**
- * Scanner screen, front end only: no camera. Tap the frame to try a sample scan: it checks out of the
- * session you are in (then offers that session's feedback) or checks in to today's next session.
+ * Scans the session QR code shown at the venue (the console's QR check-in: "<token>-in" or "-out") and
+ * records the check-in. Without a connection it is saved on the phone and sent later.
  */
 export default function Scanner() {
+  const { checkIn } = useStore();
+  const [permission, requestPermission] = useCameraPermissions();
   const [torch, setTorch] = useState(false);
-  const [result, setResult] = useState<Result | null>(null);
-  const scanned = !!result;
-  const checkedOut = result && result !== 'none' && result.kind === 'out' ? result : null;
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<Result>(null);
+  const lock = useRef(false);
 
-  // After a check-in, show the result for a moment and go back. A check-out waits, so feedback can be offered.
+  // After a successful scan, show the result for a moment and go back. A check-out waits, so feedback can be offered.
   useEffect(() => {
-    if (!result || checkedOut) return;
-    const t = setTimeout(() => router.back(), 1600);
+    if (!result || result.kind === 'error' || result.checkedOut) return;
+    const t = setTimeout(() => (router.canGoBack() ? router.back() : router.replace('/workspaces')), 2200);
     return () => clearTimeout(t);
-  }, [result, checkedOut]);
+  }, [result]);
 
-  const message =
-    result === 'none'
-      ? 'Nothing left to scan today (sample).'
-      : result
-        ? `${result.kind === 'in' ? 'Checked in' : 'Checked out'} · ${result.session.title}${result.record.status === 'Late' ? ' (late)' : ''}. Saved on this device.`
-        : 'Scan the QR code';
+  const onScan = async (data: string) => {
+    if (lock.current) return;
+    lock.current = true;
+    setBusy(true);
+    try {
+      const res = await checkIn({ qr: data });
+      const checkedOut = res.direction === 'out' && res.agencyId && res.activityId ? { agencyId: res.agencyId, id: res.activityId } : undefined;
+      setResult({ kind: res.queued ? 'queued' : 'ok', message: res.message, checkedOut });
+    } catch (e) {
+      setResult({ kind: 'error', message: errorText(e) });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const again = () => {
+    setResult(null);
+    lock.current = false;
+  };
+
+  if (!permission) return <View style={styles.screen} />;
+
+  if (!permission.granted) {
+    return (
+      <View style={[styles.screen, styles.center]}>
+        <Ionicons name="camera-outline" size={56} color="#fff" />
+        <Text style={styles.hint}>UniFyle needs the camera to scan the session QR code.</Text>
+        {permission.canAskAgain ? (
+          <Button label="Allow camera" onPress={requestPermission} style={{ alignSelf: 'stretch' }} />
+        ) : (
+          <Button label="Open settings" onPress={() => Linking.openSettings()} style={{ alignSelf: 'stretch' }} />
+        )}
+        <Text style={styles.tip}>You can also type the session code on the Check-in tab.</Text>
+      </View>
+    );
+  }
+
+  const ok = result && result.kind !== 'error';
 
   return (
     <View style={styles.screen}>
-      <View style={styles.viewfinder}>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Try a sample scan"
-          disabled={scanned}
-          onPress={() => setResult(demoActions.sampleScan() ?? 'none')}
-          style={styles.frame}
-        >
-          <View style={[styles.corner, styles.tl, scanned && styles.ok]} />
-          <View style={[styles.corner, styles.tr, scanned && styles.ok]} />
-          <View style={[styles.corner, styles.bl, scanned && styles.ok]} />
-          <View style={[styles.corner, styles.br, scanned && styles.ok]} />
-          {scanned && (
+      <CameraView
+        style={StyleSheet.absoluteFill}
+        facing="back"
+        enableTorch={torch}
+        barcodeScannerSettings={{ barcodeTypes: ['qr'] }}
+        onBarcodeScanned={result || busy ? undefined : (r) => onScan(r.data)}
+      />
+      <View style={styles.viewfinder} pointerEvents="box-none">
+        <View style={styles.frame}>
+          <View style={[styles.corner, styles.tl, ok && styles.ok]} />
+          <View style={[styles.corner, styles.tr, ok && styles.ok]} />
+          <View style={[styles.corner, styles.bl, ok && styles.ok]} />
+          <View style={[styles.corner, styles.br, ok && styles.ok]} />
+          {busy && <ActivityIndicator size="large" color="#fff" />}
+          {result && (
             <View style={styles.result}>
-              <Ionicons name="checkmark-circle" size={72} color="#4ADE80" />
+              <Ionicons
+                name={result.kind === 'error' ? 'close-circle' : result.kind === 'queued' ? 'cloud-offline' : 'checkmark-circle'}
+                size={72}
+                color={result.kind === 'error' ? '#F87171' : result.kind === 'queued' ? '#FDE68A' : '#4ADE80'}
+              />
             </View>
           )}
-        </Pressable>
-        <Text style={styles.hint}>{message}</Text>
-        {!scanned && <Text style={styles.tip}>Tap the frame for a sample scan</Text>}
-        {checkedOut && (
-          <View style={styles.feedback}>
-            <Text style={styles.tip}>Feedback for this session is open now.</Text>
-            <Button
-              label="Give feedback for this session"
-              style={{ alignSelf: 'stretch' }}
-              onPress={() =>
-                router.replace({ pathname: '/org/[agencyId]/activity/[id]', params: { ...SAMPLE, tab: 'Submissions' } })
-              }
-            />
-          </View>
-        )}
+        </View>
+        <View style={styles.panel}>
+          <Text style={styles.hint} accessibilityLiveRegion="polite">
+            {result ? result.message : busy ? 'Checking in…' : 'Point the camera at the session QR code'}
+          </Text>
+          {result?.kind === 'error' && <Button label="Scan again" onPress={again} style={{ alignSelf: 'stretch' }} />}
+          {result?.checkedOut && (
+            <>
+              <Text style={styles.tip}>Feedback for a session opens once the session ends.</Text>
+              <Button
+                label="Give feedback for this session"
+                style={{ alignSelf: 'stretch' }}
+                onPress={() => router.replace({ pathname: '/org/[agencyId]/activity/[id]', params: { ...result.checkedOut!, tab: 'Submissions' } })}
+              />
+            </>
+          )}
+        </View>
       </View>
 
       <View style={styles.bottom}>
@@ -81,7 +127,7 @@ export default function Scanner() {
         >
           <Ionicons name={torch ? 'flashlight' : 'flashlight-outline'} size={22} color={torch ? '#92400E' : '#fff'} />
         </Pressable>
-        <Button label={checkedOut ? 'Later' : 'Close'} variant="soft" onPress={() => router.back()} style={{ flex: 1 }} />
+        <Button label={result?.checkedOut ? 'Later' : 'Close'} variant="soft" onPress={() => (router.canGoBack() ? router.back() : router.replace('/workspaces'))} style={{ flex: 1 }} />
       </View>
     </View>
   );
@@ -92,6 +138,7 @@ const W = 4;
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: '#111827', padding: 20, paddingBottom: 32 },
+  center: { alignItems: 'center', justifyContent: 'center', gap: 16 },
   viewfinder: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 22 },
   frame: { width: 240, height: 240, alignItems: 'center', justifyContent: 'center' },
   corner: { position: 'absolute', width: C, height: C, borderColor: '#fff' },
@@ -100,10 +147,10 @@ const styles = StyleSheet.create({
   tr: { top: 0, right: 0, borderTopWidth: W, borderRightWidth: W, borderTopRightRadius: 12 },
   bl: { bottom: 0, left: 0, borderBottomWidth: W, borderLeftWidth: W, borderBottomLeftRadius: 12 },
   br: { bottom: 0, right: 0, borderBottomWidth: W, borderRightWidth: W, borderBottomRightRadius: 12 },
-  result: { alignItems: 'center', justifyContent: 'center' },
-  hint: { color: '#fff', fontSize: 14, textAlign: 'center', maxWidth: 280 },
-  tip: { color: colors.icon, fontSize: 12, textAlign: 'center', maxWidth: 260 },
-  feedback: { alignSelf: 'stretch', alignItems: 'center', gap: 12 },
+  result: { alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(17,24,39,0.6)', borderRadius: 48 },
+  panel: { alignItems: 'center', gap: 12, backgroundColor: 'rgba(17,24,39,0.7)', borderRadius: 16, padding: 14, maxWidth: 320, alignSelf: 'center' },
+  hint: { color: '#fff', fontSize: 15, textAlign: 'center', lineHeight: 21, maxWidth: 290 },
+  tip: { color: colors.icon, fontSize: 13, textAlign: 'center', maxWidth: 260 },
   bottom: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   round: { width: 48, height: 48, borderRadius: 24, backgroundColor: 'rgba(255,255,255,0.15)', alignItems: 'center', justifyContent: 'center' },
 });

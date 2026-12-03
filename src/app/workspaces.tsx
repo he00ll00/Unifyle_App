@@ -1,7 +1,7 @@
 import { Ionicons } from '@expo/vector-icons';
 import { router } from 'expo-router';
 import { useId, useMemo, useState } from 'react';
-import { Alert, FlatList, StyleSheet, View } from 'react-native';
+import { FlatList, StyleSheet, View } from 'react-native';
 import { Text, TextInput } from '@/components/Text';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Defs, Ellipse, LinearGradient, Path, Stop } from 'react-native-svg';
@@ -9,11 +9,11 @@ import { Avatar } from '@/components/Avatar';
 import { BottomSheet } from '@/components/bits';
 import { JoinOrgModal } from '@/components/JoinOrgModal';
 import { Button, PressableScale } from '@/components/ui';
-import { Agency, user } from '@/data/mock';
-import { notifications as membershipNotices } from '@/data/sample';
 import { useToast } from '@/components/sheets';
+import { errorText } from '@/lib/api';
+import { confirmAction } from '@/lib/confirm';
+import type { Agency, Invitation, Revoked } from '@/lib/types';
 import { useStore } from '@/store/AppStore';
-import { demoActions, unreadCount, useDemo } from '@/store/demo';
 import { colors, shadow } from '@/theme';
 
 // Values below come from the Figma frame "Workspace — Organizations".
@@ -82,8 +82,7 @@ function FolderCard({ agency, onPress, onMenu }: { agency: Agency; onPress: () =
 }
 
 /** An invitation from an agency: answered here, not in Notifications. */
-function InvitationCard({ onAccept, onDecline }: { onAccept: () => void; onDecline: () => void }) {
-  const n = membershipNotices.pending;
+function InvitationCard({ invitation: n, busy, onAccept, onDecline }: { invitation: Invitation; busy: boolean; onAccept: () => void; onDecline: () => void }) {
   return (
     <View style={styles.invite}>
       <View style={styles.inviteHead}>
@@ -94,12 +93,12 @@ function InvitationCard({ onAccept, onDecline }: { onAccept: () => void; onDecli
           <Text style={styles.inviteKicker}>Invitation</Text>
           <Text style={styles.inviteTitle}>{n.name}</Text>
           <Text style={styles.inviteMeta}>{n.by}</Text>
-          <Text style={styles.inviteMeta}>{n.expires}</Text>
+          {n.expires ? <Text style={styles.inviteMeta}>{n.expires}</Text> : null}
         </View>
       </View>
       <View style={{ flexDirection: 'row', gap: 10 }}>
-        <Button label="Accept" size="lg" style={{ flex: 1 }} onPress={onAccept} />
-        <Button label="Decline" size="lg" variant="soft" style={{ flex: 1 }} onPress={onDecline} />
+        <Button label="Accept" size="lg" style={{ flex: 1 }} disabled={busy} onPress={onAccept} />
+        <Button label="Decline" size="lg" variant="soft" style={{ flex: 1 }} disabled={busy} onPress={onDecline} />
       </View>
     </View>
   );
@@ -122,14 +121,12 @@ export default function Workspaces() {
   const insets = useSafeAreaInsets();
   const [q, setQ] = useState('');
   const [joinOpen, setJoinOpen] = useState(false);
-  const { agencies, leaveAgency, moveAgency, joinAgency } = useStore();
-  const demo = useDemo();
-  const unread = unreadCount(demo, agencies.map((a) => a.id));
+  const { agencies, pendingAgencies, invitations, revoked, unread, user, online, leaveAgency, moveAgency, answerInvitation, refresh } = useStore();
   const [menuFor, setMenuFor] = useState<Agency | null>(null);
-  const [noAccess, setNoAccess] = useState(false);
+  const [noAccess, setNoAccess] = useState<Revoked | null>(null);
+  const [answering, setAnswering] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
   const { notify, toast } = useToast();
-  const revoked = membershipNotices.revoked;
-  const pending = membershipNotices.pending;
   const menuIndex = menuFor ? agencies.findIndex((a) => a.id === menuFor.id) : -1;
   const list = useMemo(
     () => agencies.filter((a) => a.name.toLowerCase().includes(q.trim().toLowerCase())),
@@ -158,7 +155,7 @@ export default function Workspaces() {
               <Ionicons name="chatbubbles-outline" size={22} color={GRAY} />
             </PressableScale>
             <PressableScale accessibilityRole="button" accessibilityLabel="Profile" onPress={() => router.push('/profile')} style={styles.circle}>
-              <Avatar name={user.name} size={40} />
+              <Avatar name={user?.name ?? ''} size={40} />
             </PressableScale>
           </View>
         </View>
@@ -188,42 +185,74 @@ export default function Workspaces() {
           </PressableScale>
         </View>
 
-        {demo.invitation === 'pending' && (
+        {!online && (
+          <View style={styles.offline}>
+            <Ionicons name="cloud-offline-outline" size={18} color={colors.warn} />
+            <Text style={styles.offlineText}>You’re offline. Showing what was saved on this phone.</Text>
+          </View>
+        )}
+
+        {invitations.map((inv) => (
           <InvitationCard
-            onAccept={() => {
-              // Joining adds the organization's card to the list right away; the toast goes away by itself.
-              const res = joinAgency(pending.code, 'Farmer');
-              if (!res.ok && !res.error.startsWith('You are already')) return notify(res.error);
-              demoActions.answerInvitation('accepted');
-              notify(`You joined ${pending.short}`);
+            key={inv.id}
+            invitation={inv}
+            busy={answering === inv.id}
+            onAccept={async () => {
+              setAnswering(inv.id);
+              try {
+                await answerInvitation(inv.id, true);
+                notify(`You joined ${inv.short}`);
+              } catch (e) {
+                notify(errorText(e));
+              } finally {
+                setAnswering(null);
+              }
             }}
-            onDecline={() => {
-              demoActions.answerInvitation('declined');
-              notify('Invitation declined');
+            onDecline={async () => {
+              setAnswering(inv.id);
+              try {
+                await answerInvitation(inv.id, false);
+                notify('Invitation declined');
+              } catch (e) {
+                notify(errorText(e));
+              } finally {
+                setAnswering(null);
+              }
             }}
           />
-        )}
+        ))}
+
+        {pendingAgencies.map((a) => (
+          <View key={a.id} style={styles.pending}>
+            <Ionicons name="hourglass-outline" size={20} color={colors.warn} />
+            <Text style={styles.pendingText}>
+              {a.short}: waiting for the organization to approve your membership.
+            </Text>
+          </View>
+        ))}
       </View>
   );
 
   // Access that was removed: kept at the bottom, greyed, so it is clear why it is not tappable like the others
-  const footer = (
+  const footer = revoked.length ? (
     <View style={{ paddingHorizontal: 15, marginTop: 12, gap: 10 }}>
       <Text style={styles.sectionLabel} accessibilityRole="header">
         No longer accessible
       </Text>
-      <PressableScale scaleTo={0.98} accessibilityRole="button" accessibilityLabel={`${revoked.name}, access removed. Tap for details`} onPress={() => setNoAccess(true)} style={styles.locked}>
-        <View style={styles.lockedLogo}>
-          <Text style={styles.lockedLogoText}>{revoked.short}</Text>
-        </View>
-        <View style={{ flex: 1, gap: 2 }}>
-          <Text style={styles.lockedTitle}>{revoked.name}</Text>
-          <Text style={styles.lockedMeta}>Access removed · {revoked.when.replace('Revoked ', '')}</Text>
-        </View>
-        <Ionicons name="lock-closed-outline" size={20} color={colors.muted} />
-      </PressableScale>
+      {revoked.map((r) => (
+        <PressableScale key={r.id} scaleTo={0.98} accessibilityRole="button" accessibilityLabel={`${r.name}, access removed. Tap for details`} onPress={() => setNoAccess(r)} style={styles.locked}>
+          <View style={styles.lockedLogo}>
+            <Text style={styles.lockedLogoText}>{r.short}</Text>
+          </View>
+          <View style={{ flex: 1, gap: 2 }}>
+            <Text style={styles.lockedTitle}>{r.name}</Text>
+            <Text style={styles.lockedMeta}>Access removed · {r.when.replace('Revoked ', '')}</Text>
+          </View>
+          <Ionicons name="lock-closed-outline" size={20} color={colors.muted} />
+        </PressableScale>
+      ))}
     </View>
-  );
+  ) : undefined;
 
   return (
     <View style={styles.screen}>
@@ -260,14 +289,14 @@ export default function Workspaces() {
           icon="log-out-outline"
           label="Leave organization"
           danger
-          onPress={() => {
+          onPress={async () => {
             const target = menuFor;
             setMenuFor(null);
             if (!target) return;
-            Alert.alert(`Leave ${target.short}?`, 'You can join again later with an invitation code.', [
-              { text: 'Cancel', style: 'cancel' },
-              { text: 'Leave', style: 'destructive', onPress: () => leaveAgency(target.id) },
-            ]);
+            if (!(await confirmAction(`Leave ${target.short}?`, 'You can join again later with an invitation code.', 'Leave'))) return;
+            leaveAgency(target.id)
+              .then(() => notify(`You left ${target.short}`))
+              .catch((e) => notify(errorText(e)));
           }}
         />
       </BottomSheet>
@@ -277,6 +306,12 @@ export default function Workspaces() {
         keyExtractor={(a) => a.id}
         ListHeaderComponent={header}
         keyboardShouldPersistTaps="handled"
+        refreshing={refreshing}
+        onRefresh={async () => {
+          setRefreshing(true);
+          await refresh().catch((e) => notify(errorText(e)));
+          setRefreshing(false);
+        }}
         contentContainerStyle={{ paddingBottom: insets.bottom + 24 }}
         renderItem={({ item }) => (
           <FolderCard
@@ -288,16 +323,19 @@ export default function Workspaces() {
             }
           />
         )}
-        ListEmptyComponent={<Text style={styles.empty}>No workspaces match your search.</Text>}
+        ListEmptyComponent={
+          <Text style={styles.empty}>
+            {agencies.length ? 'No workspaces match your search.' : 'You haven’t joined an organization yet. Tap + and enter the invitation code from your organization.'}
+          </Text>
+        }
         ListFooterComponent={footer}
       />
 
-      <BottomSheet visible={noAccess} onClose={() => setNoAccess(false)} title={revoked.name} subtitle="Access removed">
+      <BottomSheet visible={noAccess !== null} onClose={() => setNoAccess(null)} title={noAccess?.name ?? ''} subtitle="Access removed">
         <Text style={styles.sheetText}>
-          This agency removed your access on May 28, 2025. Your past attendance and certificates stay saved on your account, but you can’t see its activities or message its members.
+          This organization removed your access ({noAccess?.when.replace('Revoked ', '')}). Your past attendance and certificates stay saved on your account, but you can’t see its activities or message its members. Contact the organization if you think this is a mistake.
         </Text>
-        <Button label="Contact the agency" size="lg" onPress={() => { setNoAccess(false); notify('Message sent to the agency (sample)'); }} />
-        <Button label="Close" size="lg" variant="soft" onPress={() => setNoAccess(false)} />
+        <Button label="Close" size="lg" variant="soft" onPress={() => setNoAccess(null)} />
       </BottomSheet>
 
       {toast}
@@ -339,7 +377,11 @@ const styles = StyleSheet.create({
   short: { color: '#FFFFFF', fontSize: 12, fontWeight: '600', letterSpacing: 0.4, lineHeight: 16, marginBottom: 2, textAlign: 'left', alignSelf: 'flex-start' },
   agency: { color: '#FFFFFF', fontSize: 20, fontWeight: '700', lineHeight: 25, textAlign: 'left', alignSelf: 'flex-start', maxWidth: '68%' },
   meta: { color: '#FFFFFF', fontSize: 12, lineHeight: 18, textAlign: 'left', alignSelf: 'flex-start', maxWidth: '85%' },
-  empty: { textAlign: 'center', color: GRAY, marginTop: 32 },
+  empty: { textAlign: 'center', color: GRAY, marginTop: 32, marginHorizontal: 32, lineHeight: 21 },
+  offline: { flexDirection: 'row', alignItems: 'center', gap: 10, backgroundColor: colors.warnSoft, borderRadius: 14, padding: 12, marginBottom: 16 },
+  offlineText: { flex: 1, fontSize: 14, color: colors.text },
+  pending: { flexDirection: 'row', alignItems: 'center', gap: 10, backgroundColor: '#fff', borderRadius: 14, padding: 14, marginBottom: 12, ...shadow },
+  pendingText: { flex: 1, fontSize: 14, color: colors.muted, lineHeight: 20 },
   sectionLabel: { fontSize: 14, fontWeight: '600', color: colors.muted, marginLeft: 4, marginTop: 4, marginBottom: 4 },
   invite: { backgroundColor: '#fff', borderRadius: 16, padding: 16, gap: 14, marginBottom: 16, borderWidth: 1.5, borderColor: colors.primarySoft, ...shadow },
   inviteHead: { flexDirection: 'row', gap: 14 },

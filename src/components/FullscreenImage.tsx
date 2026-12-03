@@ -5,7 +5,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useBrand } from '@/components/Brand';
 import { Text } from '@/components/Text';
 import { PressableScale } from '@/components/ui';
-import type { Agency } from '@/data/mock';
+import type { Agency } from '@/lib/types';
 
 /**
  * An organization's logo or cover shown full screen, like opening a profile or cover photo on Facebook:

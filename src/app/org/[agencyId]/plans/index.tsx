@@ -1,13 +1,12 @@
 import { Ionicons } from '@expo/vector-icons';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useState } from 'react';
-import { ScrollView, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
 import { useBrand } from '@/components/Brand';
 import { Text } from '@/components/Text';
-import { Chip, PressableScale } from '@/components/ui';
-import { Activity, activitiesOf, agencies as sampleAgencies, dateParts } from '@/data/mock';
-import { useStore } from '@/store/AppStore';
-import { certificateStatus, useDemo } from '@/store/demo';
+import { Button, Chip, PressableScale } from '@/components/ui';
+import { paths, useResource } from '@/lib/resource';
+import { dateParts, SubmissionItem } from '@/lib/types';
 import { colors, radius, shadow } from '@/theme';
 
 const FILTERS = ['All', 'To do', 'Certificates'] as const;
@@ -15,58 +14,54 @@ const FILTERS = ['All', 'To do', 'Certificates'] as const;
 /** To-do: one compact card per activity. Opening a card shows its requirements and certificate. */
 export default function Plans() {
   const { agencyId } = useLocalSearchParams<{ agencyId: string }>();
-  const { agencies } = useStore();
-  const agency = agencies.find((a) => a.id === agencyId) ?? sampleAgencies[0];
-  const demo = useDemo();
+  const brand = useBrand();
+  const res = useResource<{ items: SubmissionItem[] }>(paths.submissions(agencyId));
   const [filter, setFilter] = useState<(typeof FILTERS)[number]>('All');
 
-  const rows = activitiesOf(agency.id)
-    .filter((a) => a.status !== 'Upcoming')
-    .map((a) => ({ activity: a, cert: certificateStatus(demo, a) }));
-  const shown = rows.filter(({ cert }) =>
-    filter === 'All' ? true : filter === 'Certificates' ? cert.state !== 'Not eligible' : cert.state === 'Not eligible',
+  const items = (res.data?.items ?? []).filter((x) => x.activity.status !== 'Upcoming');
+  const shown = items.filter(({ certificate }) =>
+    filter === 'All' ? true : filter === 'Certificates' ? certificate.state !== 'Not eligible' : certificate.state === 'Not eligible',
   );
 
   return (
-    <ScrollView style={{ backgroundColor: colors.bg }} contentContainerStyle={{ padding: 16, gap: 12, paddingBottom: 40 }}>
+    <ScrollView
+      style={{ backgroundColor: colors.bg }}
+      contentContainerStyle={{ padding: 16, gap: 12, paddingBottom: 40 }}
+      refreshControl={<RefreshControl refreshing={res.refreshing} onRefresh={res.refresh} tintColor={brand.primary} />}
+    >
       <View style={styles.chips}>
         {FILTERS.map((f) => (
           <Chip key={f} label={f} active={filter === f} onPress={() => setFilter(f)} />
         ))}
       </View>
 
-      {shown.length === 0 && <Text style={styles.empty}>{filter === 'Certificates' ? 'No certificates yet.' : 'Nothing to do here.'}</Text>}
+      {res.loading && <ActivityIndicator color={brand.primary} style={{ marginTop: 24 }} />}
+      {!res.loading && res.error && !res.data && (
+        <View style={{ gap: 10 }}>
+          <Text style={styles.empty}>{res.error}</Text>
+          <Button label="Try again" variant="soft" onPress={res.refresh} />
+        </View>
+      )}
+      {res.data && shown.length === 0 && (
+        <Text style={styles.empty}>
+          {filter === 'Certificates' ? 'No certificates yet.' : items.length ? 'Nothing to do here.' : 'Activities you registered for appear here once they start.'}
+        </Text>
+      )}
 
-      {shown.map(({ activity, cert }) => (
-        <TodoCard
-          key={activity.id}
-          activity={activity}
-          done={cert.requirements.filter((r) => r.ok).length}
-          total={cert.requirements.length}
-          state={cert.state}
-          onPress={() => router.push({ pathname: '/org/[agencyId]/plans/[id]', params: { agencyId: agency.id, id: activity.id } })}
-        />
+      {shown.map((item) => (
+        <TodoCard key={item.activity.id} item={item} onPress={() => router.push({ pathname: '/org/[agencyId]/plans/[id]', params: { agencyId, id: item.activity.id } })} />
       ))}
     </ScrollView>
   );
 }
 
-function TodoCard({
-  activity,
-  done,
-  total,
-  state,
-  onPress,
-}: {
-  activity: Activity;
-  done: number;
-  total: number;
-  state: ReturnType<typeof certificateStatus>['state'];
-  onPress: () => void;
-}) {
+function TodoCard({ item, onPress }: { item: SubmissionItem; onPress: () => void }) {
   const brand = useBrand();
+  const { activity, certificate } = item;
   const date = dateParts(activity);
-  const ready = state !== 'Not eligible';
+  const done = certificate.requirements.filter((r) => r.ok).length;
+  const total = certificate.requirements.length;
+  const ready = certificate.state !== 'Not eligible';
   return (
     <PressableScale scaleTo={0.98} accessibilityRole="button" accessibilityLabel={`${activity.title}, ${done} of ${total} done`} onPress={onPress} style={styles.card}>
       {/* Date tile, in place of a photo */}
@@ -82,9 +77,7 @@ function TodoCard({
           </View>
           <View style={styles.score}>
             <Ionicons name={ready ? 'ribbon' : 'checkmark-done'} size={14} color={ready ? brand.primary : colors.text} />
-            <Text style={styles.scoreText}>
-              {ready ? (state === 'Released' ? 'Certificate' : 'Eligible') : `${done}/${total}`}
-            </Text>
+            <Text style={styles.scoreText}>{ready ? (certificate.state === 'Released' ? 'Certificate' : 'Eligible') : `${done}/${total}`}</Text>
           </View>
         </View>
         <Text style={styles.title} numberOfLines={2}>
@@ -108,7 +101,7 @@ function TodoCard({
 
 const styles = StyleSheet.create({
   chips: { flexDirection: 'row', gap: 8 },
-  empty: { textAlign: 'center', color: colors.muted, marginTop: 32 },
+  empty: { textAlign: 'center', color: colors.muted, marginTop: 32, lineHeight: 20 },
   card: { flexDirection: 'row', gap: 12, padding: 10, borderRadius: radius.lg, backgroundColor: '#fff', alignItems: 'center', ...shadow },
   thumb: { width: 76, height: 84, borderRadius: radius.md, alignItems: 'center', justifyContent: 'center' },
   thumbDay: { fontSize: 26, fontWeight: '700', color: '#fff', lineHeight: 30 },

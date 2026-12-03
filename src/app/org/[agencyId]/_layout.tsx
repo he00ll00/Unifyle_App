@@ -21,7 +21,6 @@ const NAV: { name: string; label: string; text: string; icon: IconName; active: 
 
 function OrgTabBar({
   state,
-  navigateToTab,
   insets,
   agencyId,
   short,
@@ -40,10 +39,7 @@ function OrgTabBar({
         accessibilityLabel={`${fullName} profile`}
         accessibilityState={{ selected: current === 'org-profile' }}
         style={styles.logoCell}
-        onPress={() => {
-          const route = state.routes.find((r) => r.name === 'org-profile');
-          if (route) navigateToTab(route.key);
-        }}
+        onPress={() => router.navigate({ pathname: '/org/[agencyId]/org-profile', params: { agencyId } })}
       >
         <View style={[styles.logoRing, { borderColor: current === 'org-profile' ? color : 'transparent' }]}>
           <View style={[styles.logo, { backgroundColor: color }]}>
@@ -67,10 +63,11 @@ function OrgTabBar({
               color={color}
               soft={soft}
               onPress={() => {
-                // My activities: also return to the top of its stack (leave an open activity or profile).
+                // Navigate by path with the agency id: a tab opened by its key alone has no [agencyId] param
+                // when it was never shown before. My activities also returns to the top of its stack.
                 if (item.name === '(home)') router.navigate({ pathname: '/org/[agencyId]', params: { agencyId } });
-                else if (item.name === 'plans') router.navigate({ pathname: '/org/[agencyId]/plans', params: { agencyId } });
-                else navigateToTab(route.key);
+                else if (item.name === 'checkin') router.navigate({ pathname: '/org/[agencyId]/checkin', params: { agencyId } });
+                else router.navigate({ pathname: '/org/[agencyId]/plans', params: { agencyId } });
               }}
             />
           );
@@ -126,17 +123,20 @@ function NavItem({
             {item.text}
           </Text>
         </Animated.View>
-        {/* Invisible copy, only used to measure how wide the label is. */}
-        <View style={styles.measure} pointerEvents="none">
-          <Text
-            style={styles.pillText}
-            onTextLayout={(e) => {
-              const w = Math.ceil(e.nativeEvent.lines[0]?.width ?? 0);
-              if (w && w !== textWidth) setTextWidth(w);
-            }}
-          >
-            {item.text}
-          </Text>
+        {/* Invisible copy, only used to measure how wide the label is. The zero-size clipping box keeps it from
+            widening the page on web, where the browser would otherwise zoom the whole screen out to fit it. */}
+        <View style={styles.measureClip} pointerEvents="none">
+          <View style={styles.measure}>
+            <Text
+              style={styles.pillText}
+              onTextLayout={(e) => {
+                const w = Math.ceil(e.nativeEvent.lines[0]?.width ?? 0);
+                if (w && w !== textWidth) setTextWidth(w);
+              }}
+            >
+              {item.text}
+            </Text>
+          </View>
         </View>
       </View>
     </PressableScale>
@@ -194,7 +194,8 @@ const styles = StyleSheet.create({
   pill: { flexDirection: 'row', alignItems: 'center', minHeight: 42, paddingHorizontal: 13, borderRadius: 999 },
   pillBg: { borderRadius: 999 },
   pillText: { fontSize: 12, fontWeight: '700' },
-  measure: { position: 'absolute', width: 240, opacity: 0, left: 0, top: 0 },
+  measureClip: { position: 'absolute', left: 0, top: 0, width: 0, height: 0, overflow: 'hidden' },
+  measure: { width: 240, opacity: 0 },
   logoRing: { padding: 2, borderRadius: 11, borderWidth: 2 },
   logo: { width: 30, height: 30, borderRadius: 7, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 2 },
   logoText: { color: '#fff', fontSize: 7, fontWeight: '700' },

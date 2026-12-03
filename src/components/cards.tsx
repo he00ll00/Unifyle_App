@@ -4,7 +4,7 @@ import { useBrand } from '@/components/Brand';
 import { DateBlock } from '@/components/bits';
 import { Text } from '@/components/Text';
 import { PressableScale } from '@/components/ui';
-import { Activity, ActivityStatus, dateParts } from '@/data/mock';
+import { Activity, ActivityStatus, dateParts } from '@/lib/types';
 import { colors, shadow } from '@/theme';
 
 const STATUS: Record<ActivityStatus, { dot: string; label: string }> = {

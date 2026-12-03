@@ -1,76 +1,118 @@
 import { Ionicons } from '@expo/vector-icons';
-import { Bookmark, BookmarkCheck, CalendarDays, Clock, Ellipsis, MapPin, Users } from 'lucide-react-native';
+import { CalendarDays, Clock, Ellipsis, MapPin, Users } from 'lucide-react-native';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useState } from 'react';
-import { ScrollView, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, RefreshControl, ScrollView, Share, StyleSheet, View } from 'react-native';
 import { Text } from '@/components/Text';
 import { AttendanceTab, GoTo, MaterialsTab, OverviewTab, SessionFocus, SessionsTab, SubmissionsTab, TabName, UpdatesTab } from '@/components/ActivityTabs';
+import { AuthField } from '@/components/auth';
 import { useBrand } from '@/components/Brand';
 import { BottomSheet } from '@/components/bits';
 import { HeroArt } from '@/components/HeroArt';
-import { CertificateView } from '@/components/CertificateView';
+import { CertificateTarget, CertificateView } from '@/components/CertificateView';
 import { useSubmissionForms } from '@/components/forms';
 import { useToast } from '@/components/sheets';
 import { Button, PressableScale } from '@/components/ui';
-import { activities, isRegistered } from '@/data/mock';
-import { overviewOf } from '@/data/sample';
-import { certificateStatus, demoActions, useDemo } from '@/store/demo';
+import { api, errorText } from '@/lib/api';
+import { afterActivityChange, paths, reload, useResource } from '@/lib/resource';
+import type { ActivityDetail } from '@/lib/types';
 import { colors, shadowTop } from '@/theme';
 
 const TABS: TabName[] = ['Overview', 'Sessions', 'Materials', 'Attendance', 'Submissions', 'Updates'];
 
-/** Activity workspace: front end only, with example info from the design. */
+/** Activity workspace: everything about one activity, and the participant's own records in it. */
 export default function ActivityWorkspace() {
-  const { agencyId, id, tab: startTab } = useLocalSearchParams<{ agencyId: string; id: string; tab?: string }>();
-  const activity = activities.find((a) => a.id === id);
+  const { id, agencyId, tab: startTab } = useLocalSearchParams<{ id: string; agencyId: string; tab?: string }>();
+  const res = useResource<ActivityDetail>(paths.activity(id));
+  const detail = res.data;
+  const activity = detail?.activity;
   const brand = useBrand();
-  const demo = useDemo();
   // `tab` lets another screen land here on one tab (the scanner opens Submissions after a check-out).
   const [tab, setTab] = useState<TabName>(TABS.find((t) => t === startTab) ?? 'Overview');
+  const [seenTab, setSeenTab] = useState(startTab);
+  if (startTab !== seenTab) {
+    // this screen was already open when another one sent us here
+    setSeenTab(startTab);
+    setTab(TABS.find((t) => t === startTab) ?? tab);
+  }
   const [focus, setFocus] = useState<SessionFocus | null>(null);
   const [materialsFor, setMaterialsFor] = useState('');
   const [options, setOptions] = useState(false);
-  const [saved, setSaved] = useState(false);
-  const [certificate, setCertificate] = useState(false);
+  const [certificate, setCertificate] = useState<CertificateTarget | null>(null);
+  const [busy, setBusy] = useState(false);
   const { notify, toast } = useToast();
   const [registerOpen, setRegisterOpen] = useState(false);
-  const forms = useSubmissionForms(activity ? [activity] : [], notify);
+  const [code, setCode] = useState('');
+  const [codeError, setCodeError] = useState<string | undefined>();
+  const forms = useSubmissionForms(notify);
   const goTo: GoTo = (next, opts) => {
     setTab(next);
     setFocus(opts?.session ?? null);
     setMaterialsFor(opts?.materials ?? '');
   };
 
-  if (!activity) return <Text style={styles.empty}>Activity not found.</Text>;
+  if (!detail || !activity) {
+    if (res.loading) return <ActivityIndicator color={brand.primary} style={{ marginTop: 64 }} />;
+    return (
+      <View style={{ padding: 24, gap: 12 }}>
+        <Text style={styles.empty}>{res.error ?? 'Activity not found.'}</Text>
+        <Button label="Try again" variant="soft" onPress={res.refresh} />
+      </View>
+    );
+  }
 
-  const registered = isRegistered(activity, demo.joined);
-  const cert = certificateStatus(demo, activity);
-  const time = overviewOf(activity).schedule.time;
-  const closeRegister = () => setRegisterOpen(false);
-  const register = () => {
-    if (activity.capacity && activity.capacity.taken >= activity.capacity.max) {
-      notify('This activity is full');
-      return closeRegister();
+  const registered = detail.registered;
+  const cert = detail.certificate;
+  const time = detail.overview.schedule.time;
+  const showCertificate = () => cert?.info && setCertificate({ activity, info: cert.info });
+  const closeRegister = () => {
+    setRegisterOpen(false);
+    setCode('');
+    setCodeError(undefined);
+  };
+  const register = async () => {
+    if (busy) return;
+    if (!code.trim()) return setCodeError('Enter the activity code from the organization.');
+    setBusy(true);
+    try {
+      await api.post('/api/mobile/activities/register', { code: code.trim().toUpperCase(), activityId: activity.id });
+      notify(`You are registered for ${activity.title}`);
+      closeRegister();
+      await reload(paths.activity(activity.id));
+      afterActivityChange(agencyId);
+    } catch (e) {
+      setCodeError(errorText(e));
+    } finally {
+      setBusy(false);
     }
-    demoActions.joinActivity(activity.id);
-    notify(`You are registered for ${activity.title}`);
-    closeRegister();
   };
 
+  const showScan = tab === 'Attendance' && registered && activity.status !== 'Completed';
+
   // The one thing to do next, chosen from where the participant stands with this activity
-  const primary: { label: string; run: () => void } = !registered
-    ? { label: 'Register for this activity', run: () => setRegisterOpen(true) }
+  const primary: { label: string; run: () => void } | null = !registered
+    ? activity.status === 'Completed'
+      ? null
+      : activity.full
+        ? null
+        : { label: 'Register with activity code', run: () => setRegisterOpen(true) }
     : activity.status === 'Ongoing'
-      ? { label: 'Scan QR to check in', run: () => router.push('/scanner') }
+      ? { label: 'Scan QR to check in', run: () => router.push({ pathname: '/scanner', params: { activityId: activity.id } }) }
       : activity.status === 'Completed'
-        ? cert.state === 'Released'
-          ? { label: 'View my certificate', run: () => setCertificate(true) }
+        ? cert?.state === 'Released'
+          ? { label: 'View my certificate', run: showCertificate }
           : { label: 'See what you still need', run: () => goTo('Submissions') }
         : { label: 'View the schedule', run: () => goTo('Sessions') };
 
   return (
     <View style={{ flex: 1, backgroundColor: colors.bg }}>
-      <ScrollView stickyHeaderIndices={[1]} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled" contentContainerStyle={{ paddingBottom: tab === 'Attendance' ? 100 : 28 }}>
+      <ScrollView
+        stickyHeaderIndices={[1]}
+        showsVerticalScrollIndicator={false}
+        keyboardShouldPersistTaps="handled"
+        contentContainerStyle={{ paddingBottom: showScan ? 100 : 28 }}
+        refreshControl={<RefreshControl refreshing={res.refreshing} onRefresh={res.refresh} tintColor={brand.primary} />}
+      >
         {/* 1. Where you stand with this activity, and the one thing to do next */}
         <View>
           <HeroArt height={176} variant="activity">
@@ -84,17 +126,6 @@ export default function ActivityWorkspace() {
                 </View>
               </View>
               <View style={styles.heroRight}>
-                <PressableScale
-                  accessibilityRole="button"
-                  accessibilityLabel={saved ? 'Remove from favorites' : 'Add to favorites'}
-                  onPress={() => {
-                    setSaved((v) => !v);
-                    notify(saved ? 'Removed from favorites' : 'Added to favorites');
-                  }}
-                  style={styles.heroBtn}
-                >
-                  {saved ? <BookmarkCheck size={20} color="#fff" /> : <Bookmark size={20} color="#fff" />}
-                </PressableScale>
                 <PressableScale accessibilityRole="button" accessibilityLabel="Activity options" onPress={() => setOptions(true)} style={styles.heroBtn}>
                   <Ellipsis size={20} color="#fff" />
                 </PressableScale>
@@ -116,7 +147,7 @@ export default function ActivityWorkspace() {
                 [CalendarDays, activity.dates],
                 [Clock, time],
                 [MapPin, activity.venue],
-                [Users, activity.capacity ? `${activity.capacity.taken} of ${activity.capacity.max} slots taken` : 'Open to registered participants'],
+                [Users, activity.capacity ? `${activity.capacity.taken} of ${activity.capacity.max} slots taken${activity.full ? ' · Full' : ''}` : 'Open to registered participants'],
               ].map(([Icon, text], i) => {
                 const I = Icon as typeof CalendarDays;
                 return (
@@ -128,7 +159,11 @@ export default function ActivityWorkspace() {
               })}
             </View>
 
-            <Button label={primary.label} size="lg" onPress={primary.run} />
+            {primary ? (
+              <Button label={primary.label} size="lg" onPress={primary.run} />
+            ) : (
+              <Text style={styles.stickyText}>{activity.status === 'Completed' ? 'This activity has ended.' : 'Registration is full. Ask the organization about the next run.'}</Text>
+            )}
           </View>
         </View>
 
@@ -146,23 +181,23 @@ export default function ActivityWorkspace() {
 
         {/* 3. The chosen tab */}
         <View style={styles.content}>
-          {tab === 'Overview' && <OverviewTab activity={activity} goTo={goTo} />}
-          {tab === 'Sessions' && <SessionsTab focus={focus} onFocus={setFocus} goTo={goTo} notify={notify} />}
-          {tab === 'Materials' && <MaterialsTab notify={notify} session={materialsFor} />}
-          {tab === 'Attendance' && <AttendanceTab activity={activity} />}
-          {tab === 'Submissions' && <SubmissionsTab activity={activity} open={forms.open} onCertificate={() => setCertificate(true)} />}
-          {tab === 'Updates' && <UpdatesTab activity={activity} />}
+          {tab === 'Overview' && <OverviewTab detail={detail} goTo={goTo} notify={notify} />}
+          {tab === 'Sessions' && <SessionsTab detail={detail} focus={focus} onFocus={setFocus} goTo={goTo} notify={notify} />}
+          {tab === 'Materials' && <MaterialsTab key={materialsFor} detail={detail} notify={notify} session={materialsFor} />}
+          {tab === 'Attendance' && <AttendanceTab detail={detail} />}
+          {tab === 'Submissions' && <SubmissionsTab detail={detail} open={forms.open} onCertificate={showCertificate} />}
+          {tab === 'Updates' && <UpdatesTab detail={detail} />}
         </View>
       </ScrollView>
 
       <BottomSheet visible={registerOpen} onClose={closeRegister} title="Register" subtitle={activity.title}>
         <View style={{ gap: 16 }}>
-          <Text style={styles.sheetText}>Confirm that you want to take part in this activity. Your agency will see you on the participant list.</Text>
-          <Button label="Register" size="lg" onPress={register} />
+          <AuthField label="Activity code" value={code} onChangeText={(v) => { setCode(v); setCodeError(undefined); }} error={codeError} placeholder="e.g. PRRI-BW01" autoCapitalize="characters" autoCorrect={false} returnKeyType="done" onSubmitEditing={register} />
+          <Button label={busy ? 'Registering…' : 'Register'} size="lg" disabled={busy} onPress={register} />
         </View>
       </BottomSheet>
 
-      {tab === 'Attendance' && (
+      {showScan && (
         <View style={styles.sticky}>
           <Button label="Scan QR Code" onPress={() => router.navigate({ pathname: '/org/[agencyId]/checkin', params: { agencyId } })} />
         </View>
@@ -172,29 +207,42 @@ export default function ActivityWorkspace() {
         <PressableScale
           scaleTo={0.98}
           style={styles.opt}
-          onPress={() => {
+          onPress={async () => {
             setOptions(false);
-            notify('Activity link copied (sample)');
+            try {
+              await Share.share({ message: `${activity.title}\n${activity.dates} · ${activity.venue}\n${detail.agency.name} on UniFyle` });
+            } catch {
+              notify('Could not open sharing');
+            }
           }}
         >
           <View style={[styles.optIcon, { backgroundColor: brand.soft }]}>
-            <Ionicons name="link-outline" size={20} color={brand.primary} />
+            <Ionicons name="share-outline" size={20} color={brand.primary} />
           </View>
           <View style={{ flex: 1 }}>
-            <Text style={styles.optTitle}>Copy activity link</Text>
+            <Text style={styles.optTitle}>Share this activity</Text>
+          </View>
+          <Ionicons name="chevron-forward" size={16} color={colors.muted} />
+        </PressableScale>
+        <PressableScale
+          scaleTo={0.98}
+          style={styles.opt}
+          onPress={() => {
+            setOptions(false);
+            router.push({ pathname: '/messages/[agencyId]', params: { agencyId: detail.agency.id, activity: activity.id } });
+          }}
+        >
+          <View style={[styles.optIcon, { backgroundColor: brand.soft }]}>
+            <Ionicons name="chatbubbles-outline" size={20} color={brand.primary} />
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.optTitle}>Open the activity chat</Text>
           </View>
           <Ionicons name="chevron-forward" size={16} color={colors.muted} />
         </PressableScale>
       </BottomSheet>
 
-      <CertificateView
-        activity={certificate ? activity : null}
-        onClose={() => setCertificate(false)}
-        onDownload={() => {
-          setCertificate(false);
-          notify('Certificate saved to your device (sample)');
-        }}
-      />
+      <CertificateView target={certificate} onClose={() => setCertificate(null)} notify={notify} />
       {forms.node}
       {toast}
     </View>

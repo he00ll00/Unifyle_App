@@ -13,7 +13,7 @@ const FAQ: { q: string; a: string }[] = [
   { q: 'How do I check in to a session?', a: 'Open the activity, tap Scan QR code, and point the camera at the QR code shown by the facilitator. You can also be checked in by the facilitator. If you have no signal, your check-in is saved on your phone and sent later.' },
   { q: 'What does “Pending sync” mean?', a: 'Your phone saved your check-in or answers, but has not been able to send them yet because there is no internet. They are sent by themselves when you are back online. You do not need to do anything.' },
   { q: 'How do I get my certificate?', a: 'After the activity, finish the steps listed for it, such as attendance, session feedback and your reentry plan. When they are done, your certificate appears under My certificates in your Profile.' },
-  { q: 'I forgot my password', a: 'On the sign-in page, tap Forgot password and type your email address. We will send you a link to choose a new one.' },
+  { q: 'I forgot my password', a: 'Ask the organization you joined to reset it. They will give you a temporary password to sign in with.' },
   { q: 'The words are too small or too big', a: 'Open Profile, then Settings, then Text size, and choose the size that is comfortable for you. It changes the whole app.' },
 ];
 

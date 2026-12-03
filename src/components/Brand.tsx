@@ -1,5 +1,5 @@
 import { createContext, useContext, useMemo } from 'react';
-import { DEFAULT_BRAND } from '@/data/mock';
+import { DEFAULT_BRAND } from '@/lib/types';
 import { Brand, makeBrand } from '@/theme';
 
 const BrandCtx = createContext<Brand>(makeBrand(DEFAULT_BRAND));

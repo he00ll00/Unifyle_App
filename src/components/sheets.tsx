@@ -3,15 +3,15 @@ import { StyleSheet, View } from 'react-native';
 import { Text } from '@/components/Text';
 import { radius, shadow } from '@/theme';
 
-/** A short message at the bottom of the screen, for actions that finish instantly (front end only). */
-export function useToast(): { notify: (message: string) => void; toast: ReactNode } {
+/** A short message at the bottom of the screen. Messages people need to read (a check-in) can stay longer. */
+export function useToast(): { notify: (message: string, ms?: number) => void; toast: ReactNode } {
   const [message, setMessage] = useState<string | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const notify = useCallback((m: string) => {
+  const notify = useCallback((m: string, ms = 2000) => {
     if (timer.current) clearTimeout(timer.current);
     setMessage(m);
-    timer.current = setTimeout(() => setMessage(null), 2000);
+    timer.current = setTimeout(() => setMessage(null), ms);
   }, []);
 
   useEffect(

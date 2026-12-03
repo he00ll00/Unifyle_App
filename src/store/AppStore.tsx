@@ -1,196 +1,391 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Network from 'expo-network';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { agencies as defaultAgencies, Agency, invitations } from '@/data/mock';
+import {
+  absolute,
+  api,
+  ApiError,
+  authHeaders,
+  clearTokens,
+  errorText,
+  findServer,
+  isOffline,
+  loadTokens,
+  onSignedOut,
+  saveTokens,
+  Upload,
+} from '@/lib/api';
+import { invalidate, setCacheOwner } from '@/lib/resource';
+import type { Agency, AppState, Invitation, NotificationItem, Profile, Revoked, User } from '@/lib/types';
 
-export type ChatMessage = {
-  agencyId: string;
-  /** The original activity for messages saved before activity chats were consolidated. */
-  activityId?: string;
-  text: string;
-  sentAt: number;
+export const MESSAGE_LIMIT = 4000;
+
+/** Joining with a code. `categories`: the code has no preset participant category, so ask for one of these. */
+export type JoinResult = { ok: true; agency: Agency } | { ok: false; error: string; categories?: string[] };
+
+export type CheckInInput = { qr?: string; code?: string; direction?: 'in' | 'out' };
+export type CheckInResult = { queued: boolean; message: string; activityId?: string; agencyId?: string; direction?: 'in' | 'out' };
+
+type QueuedCheckIn = CheckInInput & { clientId: string; deviceCreatedAt: string };
+
+export type SignUpInput = {
+  firstName: string;
+  middleName?: string;
+  lastName: string;
+  email: string;
+  password: string;
+  contact?: string;
+  sex?: string;
+  birthDate?: string;
+  province?: string;
+  municipality?: string;
 };
 
-export const MESSAGE_LIMIT = 1000;
+type Status = 'loading' | 'signedOut' | 'ready';
 
-/** Joining with a code. `needsCategory`: the code has no preset participant category, so ask the participant to pick one. */
-type JoinResult = { ok: true; agency: Agency } | { ok: false; error: string; needsCategory?: boolean };
-
-type State = {
-  agencies: Agency[];
-  /** Organizations the participant left, so the sample ones don't come back on the next start. */
-  hiddenAgencyIds: string[];
-  /** The participant's profile photo (a picture from the phone), if they set one. */
-  avatarUri?: string;
-  messages: ChatMessage[];
-};
-
-const KEY = 'unifyle.state.v5';
-const initial: State = { agencies: defaultAgencies, hiddenAgencyIds: [], messages: [] };
-
-/** Saved data may come from an older app version: refresh known agencies and drop malformed ones. */
-function normalize(value: unknown): State {
-  const saved = value && typeof value === 'object' ? (value as Partial<State>) : {};
-  const catalog = [...defaultAgencies, ...invitations.map((i) => i.agency)];
-  const savedAgencies = (Array.isArray(saved.agencies) ? saved.agencies : [])
-    .map((a) => {
-      const known = catalog.find((c) => c.id === a?.id);
-      return known ? { ...known, memberSince: a.memberSince || known.memberSince } : a;
-    })
-    .filter((a): a is Agency => !!a && typeof a.brand === 'string' && typeof a.short === 'string');
-  const hiddenAgencyIds = (Array.isArray(saved.hiddenAgencyIds) ? saved.hiddenAgencyIds : []).filter(
-    (id): id is string => typeof id === 'string',
-  );
-  // Keep the saved order (the participant can reorder). Sample organizations added in a newer
-  // version appear at the end, unless the participant has left them.
-  const agencies = [
-    ...savedAgencies.filter((a) => !hiddenAgencyIds.includes(a.id)),
-    ...defaultAgencies.filter((d) => !hiddenAgencyIds.includes(d.id) && !savedAgencies.some((a) => a.id === d.id)),
-  ];
-  const messages = Array.isArray(saved.messages)
-    ? saved.messages.filter((m) =>
-        m && typeof m.agencyId === 'string' &&
-        (m.activityId === undefined || typeof m.activityId === 'string') &&
-        typeof m.text === 'string' && Number.isFinite(m.sentAt),
-      )
-    : [];
-  return { agencies, hiddenAgencyIds, messages, avatarUri: typeof saved.avatarUri === 'string' ? saved.avatarUri : undefined };
-}
-
-type Store = State & {
+type Store = {
+  status: Status;
+  /** True once the app knows whether someone is signed in. */
   hydrated: boolean;
   online: boolean;
-  joinAgency: (code: string, category?: string) => JoinResult;
-  leaveAgency: (agencyId: string) => void;
+  user: User | null;
+  profile: Profile | null;
+  agencies: Agency[];
+  pendingAgencies: Agency[];
+  invitations: Invitation[];
+  revoked: Revoked[];
+  notifications: NotificationItem[];
+  unread: number;
+  /** Full URL of the profile photo, and the headers needed to load it. */
+  avatarUri: string | null;
+  avatarHeaders: Record<string, string>;
+  /** Check-ins scanned without a connection, waiting to be sent. */
+  pendingCheckIns: number;
+  /** One message about queued check-ins the server refused when they were finally sent. */
+  syncNotice: string | null;
+  clearSyncNotice: () => void;
+
+  signIn: (email: string, password: string) => Promise<void>;
+  signUp: (input: SignUpInput) => Promise<void>;
+  signOut: () => Promise<void>;
+  refresh: () => Promise<void>;
+  apply: (state: AppState) => void;
+  joinAgency: (code: string, category?: string) => Promise<JoinResult>;
+  answerInvitation: (agencyId: string, accept: boolean) => Promise<void>;
+  leaveAgency: (agencyId: string) => Promise<void>;
   moveAgency: (agencyId: string, direction: -1 | 1) => void;
-  /** Sets the profile photo, or removes it when called with nothing. */
-  setAvatar: (uri?: string) => void;
-  saveMessage: (agencyId: string, text: string) => boolean;
+  markRead: (ids?: string[]) => Promise<void>;
+  setAvatar: (file: Upload | null) => Promise<void>;
+  updateProfile: (fields: Partial<Pick<User, 'firstName' | 'middleName' | 'lastName' | 'contact'> & Omit<Profile, 'avatar'>>) => Promise<void>;
+  checkIn: (input: CheckInInput) => Promise<CheckInResult>;
 };
+
+const LAST_USER = 'unifyle.user.v1';
+const stateKey = (id: number) => `unifyle.state.v6.${id}`;
+const orderKey = (id: number) => `unifyle.order.v1.${id}`;
+const QUEUE_KEY = 'unifyle.checkins.v1';
+
+const newId = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 
 const Ctx = createContext<Store | null>(null);
 
 export function AppStoreProvider({ children }: { children: React.ReactNode }) {
-  const [state, setState] = useState<State>(initial);
-  const [loaded, setLoaded] = useState(false);
+  const [status, setStatus] = useState<Status>('loading');
+  const [state, setState] = useState<AppState | null>(null);
+  const [order, setOrder] = useState<string[]>([]);
   const [online, setOnline] = useState(true);
-  const ref = useRef(state);
+  const [queue, setQueue] = useState<QueuedCheckIn[]>([]);
+  const [syncNotice, setSyncNotice] = useState<string | null>(null);
+  const userId = useRef<number | null>(null);
+  const queueRef = useRef<QueuedCheckIn[]>([]);
+  const flushing = useRef(false);
 
-  const commit = useCallback((next: State) => {
-    ref.current = next;
+  /* ---------- state from the server ---------- */
+
+  const apply = useCallback((next: AppState) => {
     setState(next);
+    if (userId.current !== next.user.id) {
+      userId.current = next.user.id;
+      setCacheOwner(next.user.id);
+      AsyncStorage.getItem(orderKey(next.user.id))
+        .then((raw) => setOrder(raw ? JSON.parse(raw) : []))
+        .catch(() => setOrder([]));
+    }
+    AsyncStorage.setItem(LAST_USER, String(next.user.id)).catch(() => {});
+    AsyncStorage.setItem(stateKey(next.user.id), JSON.stringify(next)).catch(() => {});
+    setStatus('ready');
   }, []);
 
+  const refresh = useCallback(async () => {
+    try {
+      apply(await api.get<AppState>('/api/mobile/state'));
+      setOnline(true);
+    } catch (e) {
+      if (isOffline(e)) setOnline(false);
+      if (e instanceof ApiError && e.status === 401) return;
+      throw e;
+    }
+  }, [apply]);
+
+  const reset = useCallback(async () => {
+    await clearTokens();
+    userId.current = null;
+    setCacheOwner(null);
+    setState(null);
+    setOrder([]);
+    setStatus('signedOut');
+  }, []);
+
+  // Start: a saved sign-in shows the last saved state right away, then the server's.
   useEffect(() => {
-    let active = true;
+    let live = true;
     (async () => {
+      const signedIn = await loadTokens();
+      if (!live) return;
+      if (!signedIn) return setStatus('signedOut');
       try {
-        const raw = await AsyncStorage.getItem(KEY);
-        if (active && raw) commit(normalize(JSON.parse(raw)));
+        const last = await AsyncStorage.getItem(LAST_USER);
+        const raw = last ? await AsyncStorage.getItem(stateKey(Number(last))) : null;
+        if (live && raw) apply(JSON.parse(raw));
       } catch {}
-      if (active) setLoaded(true);
+      try {
+        const queued = await AsyncStorage.getItem(QUEUE_KEY);
+        queueRef.current = queued ? JSON.parse(queued) : [];
+        if (live) setQueue(queueRef.current);
+      } catch {}
+      try {
+        await refresh();
+      } catch {
+        // offline with nothing saved yet: let the participant in; screens show what they can
+        if (live) setStatus((s) => (s === 'loading' ? 'ready' : s));
+      }
     })();
     return () => {
-      active = false;
+      live = false;
     };
-  }, [commit]);
+  }, [apply, refresh]);
+
+  // The server ended the session (refresh token expired or revoked).
+  useEffect(() => onSignedOut(() => void reset()), [reset]);
+
+  /* ---------- connectivity, and sending what waited ---------- */
+
+  const saveQueue = useCallback((next: QueuedCheckIn[]) => {
+    queueRef.current = next;
+    setQueue(next);
+    AsyncStorage.setItem(QUEUE_KEY, JSON.stringify(next)).catch(() => {});
+  }, []);
+
+  const flush = useCallback(async () => {
+    if (flushing.current || !queueRef.current.length) return;
+    flushing.current = true;
+    const refused: string[] = [];
+    try {
+      for (const item of [...queueRef.current]) {
+        try {
+          const res = await api.post<{ activityId?: string; agencyId?: string }>('/api/mobile/attendance', item);
+          if (res?.activityId) invalidate((p) => p === `/api/mobile/activities/${res.activityId}`);
+        } catch (e) {
+          if (isOffline(e)) break;
+          if (e instanceof ApiError && e.status === 401) break;
+          refused.push(errorText(e));
+        }
+        saveQueue(queueRef.current.filter((q) => q.clientId !== item.clientId));
+      }
+    } finally {
+      flushing.current = false;
+    }
+    if (refused.length) setSyncNotice(`A check-in saved offline was not accepted: ${refused[0]}`);
+  }, [saveQueue]);
 
   useEffect(() => {
-    if (!loaded) return;
-    AsyncStorage.setItem(KEY, JSON.stringify(state)).catch(() => {});
-  }, [state, loaded]);
-
-  // Poll connectivity (shown on the Profile screen).
-  useEffect(() => {
+    if (status !== 'ready') return;
     let active = true;
+    let wasOnline = true;
     const check = async () => {
       try {
         const s = await Network.getNetworkStateAsync();
-        if (active) setOnline(!!s.isConnected && s.isInternetReachable !== false);
+        const up = !!s.isConnected && s.isInternetReachable !== false;
+        if (!active) return;
+        setOnline(up);
+        if (up && (!wasOnline || queueRef.current.length)) {
+          if (await findServer(!wasOnline)) {
+            flush();
+            if (!wasOnline) refresh().catch(() => {});
+          }
+        }
+        wasOnline = up;
       } catch {}
     };
     check();
-    const t = setInterval(check, 5000);
+    const t = setInterval(check, 8000);
     return () => {
       active = false;
       clearInterval(t);
     };
-  }, []);
+  }, [status, flush, refresh]);
 
-  // Redeems an invitation code. A real app needs the server for this; here it checks the sample codes.
-  const joinAgency: Store['joinAgency'] = useCallback(
-    (raw, chosen) => {
-      const code = raw.trim().toUpperCase();
-      if (!code) return { ok: false, error: 'Enter the invitation code from your agency.' };
-      const invitation = invitations.find((item) => item.code === code);
-      if (!invitation) return { ok: false, error: 'That code is not valid. Check it and try again.' };
-      if (invitation.expiresAt && new Date(invitation.expiresAt) < new Date())
-        return { ok: false, error: 'This invitation code has expired. Ask your agency for a new one.' };
-      if (invitation.maxUses !== undefined && invitation.uses >= invitation.maxUses)
-        return { ok: false, error: 'This invitation code has reached its limit.' };
-      const current = ref.current;
-      if (current.agencies.some((agency) => agency.id === invitation.agency.id))
-        return { ok: false, error: `You are already a member of ${invitation.agency.name}.` };
-      const category = invitation.category ?? chosen;
-      if (!category) return { ok: false, error: 'Choose your participant category.', needsCategory: true };
-      const agency: Agency = {
-        ...invitation.agency,
-        category,
-        memberSince: new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }),
-      };
-      commit({
-        ...current,
-        agencies: [...current.agencies, agency],
-        hiddenAgencyIds: current.hiddenAgencyIds.filter((id) => id !== agency.id),
-      });
-      return { ok: true, agency };
+  /* ---------- account ---------- */
+
+  const signIn = useCallback(
+    async (email: string, password: string) => {
+      const res = await api.post('/api/users/login', { email: email.trim().toLowerCase(), password, client: 'mobile' }, { auth: false });
+      await saveTokens({ token: res.token, refreshToken: res.refreshToken });
+      await refresh();
     },
-    [commit],
+    [refresh],
   );
 
-  const leaveAgency: Store['leaveAgency'] = useCallback(
-    (agencyId) => {
-      const current = ref.current;
-      commit({
-        ...current,
-        agencies: current.agencies.filter((a) => a.id !== agencyId),
-        hiddenAgencyIds: current.hiddenAgencyIds.includes(agencyId) ? current.hiddenAgencyIds : [...current.hiddenAgencyIds, agencyId],
-      });
+  const signUp = useCallback(
+    async (input: SignUpInput) => {
+      const res = await api.post('/api/mobile/register', input, { auth: false });
+      await saveTokens({ token: res.token, refreshToken: res.refreshToken });
+      await refresh();
     },
-    [commit],
+    [refresh],
   );
 
-  const moveAgency: Store['moveAgency'] = useCallback(
-    (agencyId, direction) => {
-      const current = ref.current;
-      const from = current.agencies.findIndex((a) => a.id === agencyId);
+  const signOut = useCallback(async () => {
+    try {
+      await api.post('/api/users/logout', {});
+    } catch {}
+    await reset();
+  }, [reset]);
+
+  /* ---------- organizations ---------- */
+
+  const joinAgency = useCallback(
+    async (code: string, category?: string): Promise<JoinResult> => {
+      const clean = code.trim().toUpperCase();
+      if (!clean) return { ok: false, error: 'Enter the invitation code from your organization.' };
+      try {
+        const res = await api.post<{ agency: Agency; state: AppState }>('/api/mobile/join', { code: clean, category });
+        apply(res.state);
+        return { ok: true, agency: res.agency };
+      } catch (e) {
+        const details = e instanceof ApiError ? e.details : undefined;
+        if (details?.needsCategory) return { ok: false, error: errorText(e), categories: details.categories ?? [] };
+        return { ok: false, error: errorText(e) };
+      }
+    },
+    [apply],
+  );
+
+  const answerInvitation = useCallback(
+    async (agencyId: string, accept: boolean) => {
+      apply(await api.post<AppState>(`/api/mobile/invitations/${agencyId}/${accept ? 'accept' : 'decline'}`));
+    },
+    [apply],
+  );
+
+  const leaveAgency = useCallback(
+    async (agencyId: string) => {
+      apply(await api.del<AppState>(`/api/mobile/agencies/${agencyId}`));
+    },
+    [apply],
+  );
+
+  const agencies = useMemo(() => {
+    const list = state?.agencies ?? [];
+    const rank = (id: string) => {
+      const i = order.indexOf(id);
+      return i < 0 ? order.length + list.findIndex((a) => a.id === id) : i;
+    };
+    return [...list].sort((a, b) => rank(a.id) - rank(b.id));
+  }, [state?.agencies, order]);
+
+  const moveAgency = useCallback(
+    (agencyId: string, direction: -1 | 1) => {
+      const ids = agencies.map((a) => a.id);
+      const from = ids.indexOf(agencyId);
       const to = from + direction;
-      if (from < 0 || to < 0 || to >= current.agencies.length) return;
-      const agencies = [...current.agencies];
-      [agencies[from], agencies[to]] = [agencies[to], agencies[from]];
-      commit({ ...current, agencies });
+      if (from < 0 || to < 0 || to >= ids.length) return;
+      [ids[from], ids[to]] = [ids[to], ids[from]];
+      setOrder(ids);
+      if (userId.current) AsyncStorage.setItem(orderKey(userId.current), JSON.stringify(ids)).catch(() => {});
     },
-    [commit],
+    [agencies],
   );
 
-  const setAvatar: Store['setAvatar'] = useCallback(
-    (uri) => {
-      commit({ ...ref.current, avatarUri: uri });
+  const markRead = useCallback(
+    async (ids?: string[]) => {
+      // shows as read at once; the server confirms
+      setState((s) => (s ? { ...s, notifications: s.notifications.map((n) => (!ids || ids.includes(n.id) ? { ...n, unread: false } : n)) } : s));
+      try {
+        apply(await api.put<AppState>('/api/mobile/notifications/read', ids ? { ids } : {}));
+      } catch {}
     },
-    [commit],
+    [apply],
   );
 
-  const saveMessage: Store['saveMessage'] = useCallback((agencyId, text) => {
-    const current = ref.current;
-    const body = text.trim();
-    if (!online || !body || body.length > MESSAGE_LIMIT || !current.agencies.some((a) => a.id === agencyId)) return false;
-    commit({ ...current, messages: [...current.messages, { agencyId, text: body, sentAt: Date.now() }] });
-    return true;
-  }, [commit, online]);
+  /* ---------- profile ---------- */
+
+  const setAvatar = useCallback(
+    async (file: Upload | null) => {
+      apply(await api.put<AppState>('/api/mobile/avatar', file ? { file } : { remove: true }, { timeoutMs: 120000 }));
+    },
+    [apply],
+  );
+
+  const updateProfile: Store['updateProfile'] = useCallback(
+    async (fields) => {
+      apply(await api.put<AppState>('/api/mobile/profile', fields));
+    },
+    [apply],
+  );
+
+  /* ---------- attendance ---------- */
+
+  const checkIn = useCallback(
+    async (input: CheckInInput): Promise<CheckInResult> => {
+      const item: QueuedCheckIn = { ...input, clientId: newId(), deviceCreatedAt: new Date().toISOString() };
+      try {
+        const res = await api.post<{ message: string; activityId: string; agencyId: string; direction: 'in' | 'out' }>('/api/mobile/attendance', item);
+        invalidate((p) => p === `/api/mobile/activities/${res.activityId}` || p.startsWith('/api/mobile/submissions'));
+        return { queued: false, message: res.message, activityId: res.activityId, agencyId: res.agencyId, direction: res.direction };
+      } catch (e) {
+        if (!isOffline(e)) throw e;
+        // no connection: keep it with the time it was scanned; the server checks the window against that time
+        saveQueue([...queueRef.current, item]);
+        return { queued: true, message: 'Saved on this phone. It will be sent when you are back online.' };
+      }
+    },
+    [saveQueue],
+  );
 
   const value = useMemo<Store>(
-    () => ({ ...state, hydrated: loaded, online, joinAgency, leaveAgency, moveAgency, setAvatar, saveMessage }),
-    [state, loaded, online, joinAgency, leaveAgency, moveAgency, setAvatar, saveMessage],
+    () => ({
+      status,
+      hydrated: status !== 'loading',
+      online,
+      user: state?.user ?? null,
+      profile: state?.profile ?? null,
+      agencies,
+      pendingAgencies: state?.pendingAgencies ?? [],
+      invitations: state?.invitations ?? [],
+      revoked: state?.revoked ?? [],
+      notifications: state?.notifications ?? [],
+      unread: (state?.notifications ?? []).filter((n) => n.unread).length,
+      avatarUri: absolute(state?.profile?.avatar),
+      avatarHeaders: authHeaders(),
+      pendingCheckIns: queue.length,
+      syncNotice,
+      clearSyncNotice: () => setSyncNotice(null),
+      signIn,
+      signUp,
+      signOut,
+      refresh,
+      apply,
+      joinAgency,
+      answerInvitation,
+      leaveAgency,
+      moveAgency,
+      markRead,
+      setAvatar,
+      updateProfile,
+      checkIn,
+    }),
+    [status, online, state, agencies, queue.length, syncNotice, signIn, signUp, signOut, refresh, apply, joinAgency, answerInvitation, leaveAgency, moveAgency, markRead, setAvatar, updateProfile, checkIn],
   );
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;

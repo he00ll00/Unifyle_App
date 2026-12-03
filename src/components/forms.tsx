@@ -1,45 +1,61 @@
 import { Ionicons } from '@expo/vector-icons';
-import { ReactNode, useState } from 'react';
-import { Modal, Platform, ScrollView, StyleSheet, Switch, View } from 'react-native';
-import { KeyboardAvoiding } from '@/components/keyboard';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import * as DocumentPicker from 'expo-document-picker';
+import * as ImagePicker from 'expo-image-picker';
+import { ReactNode, useEffect, useState } from 'react';
+import { ActivityIndicator, Modal, Platform, ScrollView, StatusBar, StyleSheet, Switch, View } from 'react-native';
+import { initialWindowMetrics, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useBrand } from '@/components/Brand';
 import { StatusPill } from '@/components/bits';
+import { KeyboardAvoiding } from '@/components/keyboard';
 import { Text, TextInput } from '@/components/Text';
 import { Button, Card, Chip, PressableScale } from '@/components/ui';
-import type { Activity } from '@/data/mock';
-import { allSessions, feedbackForm, OutputKind, outputKinds, reentryFields } from '@/data/sample';
-import { certificateStatus, demoActions, FeedbackAnswers, feedbackOf, submissionGates, useDemo } from '@/store/demo';
+import { api, errorText, MB, toUpload } from '@/lib/api';
+import { confirmAction } from '@/lib/confirm';
+import { openFile } from '@/lib/files';
+import { afterActivityChange, paths, setResource, useResource } from '@/lib/resource';
+import type { ActivityDetail, Question, ReentryValues } from '@/lib/types';
 import { colors, radius } from '@/theme';
 
 type Notify = (message: string) => void;
+type Answer = number | string | { up: boolean; tags: string[] };
+
+const newId = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 
 /* ------------------------------ Building blocks ------------------------------ */
 
 /** Full-screen form page. It fades in, so the dark screen never slides up. */
-function FormModal({ visible, onClose, title, children, footer }: { visible: boolean; onClose: () => void; title: string; children: ReactNode; footer?: ReactNode }) {
-  const insets = useSafeAreaInsets();
+function FormModal(props: { visible: boolean; onClose: () => void; title: string; children: ReactNode; footer?: ReactNode }) {
   return (
-    <Modal visible={visible} animationType="fade" statusBarTranslucent onRequestClose={onClose}>
-      <KeyboardAvoiding style={{ flex: 1, backgroundColor: colors.bg }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-        <View style={[styles.bar, { paddingTop: insets.top + 8 }]}>
-          <PressableScale accessibilityRole="button" accessibilityLabel="Close" onPress={onClose} style={styles.barBtn}>
-            <Ionicons name="close" size={24} color={colors.text} />
-          </PressableScale>
-          <Text style={styles.barTitle}>{title}</Text>
-          <View style={styles.barBtn} />
-        </View>
-        <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding: 16, gap: 12, paddingBottom: 24 }}>
-          {children}
-        </ScrollView>
-        {footer ? <View style={[styles.footer, { paddingBottom: insets.bottom + 12 }]}>{footer}</View> : null}
-      </KeyboardAvoiding>
+    <Modal visible={props.visible} animationType="fade" statusBarTranslucent onRequestClose={props.onClose}>
+      <FormPage {...props} />
     </Modal>
   );
 }
 
+function FormPage({ onClose, title, children, footer }: { onClose: () => void; title: string; children: ReactNode; footer?: ReactNode }) {
+  const insets = useSafeAreaInsets();
+  // Inside a screen with a header the top inset reads 0, but this modal also covers the status bar.
+  const top = Math.max(insets.top, initialWindowMetrics?.insets.top ?? 0, Platform.OS === 'android' ? (StatusBar.currentHeight ?? 0) : 0);
+  return (
+    <KeyboardAvoiding style={{ flex: 1, backgroundColor: colors.bg }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+      <View style={[styles.bar, { paddingTop: top + 8 }]}>
+        <PressableScale accessibilityRole="button" accessibilityLabel="Close" onPress={onClose} style={styles.barBtn}>
+          <Ionicons name="close" size={24} color={colors.text} />
+        </PressableScale>
+        <Text style={styles.barTitle}>{title}</Text>
+        <View style={styles.barBtn} />
+      </View>
+      <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding: 16, gap: 12, paddingBottom: 24 }}>
+        {children}
+      </ScrollView>
+      {footer ? <View style={[styles.footer, { paddingBottom: insets.bottom + 12 }]}>{footer}</View> : null}
+    </KeyboardAvoiding>
+  );
+}
+
 /** A question card, like one block of a Google Form. */
-function Question({ label, required, error, children }: { label: string; required?: boolean; error?: boolean; children: ReactNode }) {
+function QuestionCard({ label, required, error, children }: { label: string; required?: boolean; error?: boolean; children: ReactNode }) {
   return (
     <Card style={[{ gap: 12 }, error && { borderWidth: 1, borderColor: colors.danger }]}>
       <Text style={styles.q}>
@@ -53,12 +69,13 @@ function Question({ label, required, error, children }: { label: string; require
 }
 
 /** Header card of a form: coloured top edge, title and a short note. */
-function FormHeader({ title, children }: { title: string; children?: ReactNode }) {
+function FormHeader({ title, subtitle, children }: { title: string; subtitle?: string; children?: ReactNode }) {
   const brand = useBrand();
   return (
     <Card style={{ gap: 6, paddingTop: 0 }}>
       <View style={[styles.headerEdge, { backgroundColor: brand.primary }]} />
       <Text style={styles.formTitle}>{title}</Text>
+      {subtitle ? <Text style={styles.hint}>{subtitle}</Text> : null}
       {children}
     </Card>
   );
@@ -67,12 +84,12 @@ function FormHeader({ title, children }: { title: string; children?: ReactNode }
 type Option = { value: string; label: string; note?: string };
 
 /** Dropdown that opens its options right below the field. */
-function Dropdown({ label, value, options, onChange }: { label: string; value: string; options: Option[]; onChange: (v: string) => void }) {
+function Dropdown({ label, value, options, onChange, required }: { label: string; value: string; options: Option[]; onChange: (v: string) => void; required?: boolean }) {
   const brand = useBrand();
   const [open, setOpen] = useState(false);
   const current = options.find((o) => o.value === value);
   return (
-    <Question label={label} required>
+    <QuestionCard label={label} required={required}>
       <PressableScale scaleTo={0.99} accessibilityRole="button" onPress={() => setOpen((o) => !o)} style={styles.select}>
         <Text style={styles.selectText} numberOfLines={1}>
           {current?.label ?? 'Choose'}
@@ -100,12 +117,12 @@ function Dropdown({ label, value, options, onChange }: { label: string; value: s
           ))}
         </View>
       )}
-    </Question>
+    </QuestionCard>
   );
 }
 
 /** Underlined answer box, like a long answer in a Google Form. */
-function AnswerInput({ value, onChangeText, placeholder, lines, editable = true }: { value: string; onChangeText: (t: string) => void; placeholder: string; lines: number; editable?: boolean }) {
+function AnswerInput({ value, onChangeText, placeholder, lines, editable = true, maxLength }: { value: string; onChangeText: (t: string) => void; placeholder: string; lines: number; editable?: boolean; maxLength?: number }) {
   const brand = useBrand();
   const [focused, setFocused] = useState(false);
   return (
@@ -116,6 +133,7 @@ function AnswerInput({ value, onChangeText, placeholder, lines, editable = true 
       placeholder={placeholder}
       placeholderTextColor={colors.icon}
       multiline={lines > 1}
+      maxLength={maxLength}
       onFocus={() => setFocused(true)}
       onBlur={() => setFocused(false)}
       style={[styles.answer, { minHeight: 28 * lines }, focused && { borderBottomColor: brand.primary, borderBottomWidth: 2 }]}
@@ -123,44 +141,151 @@ function AnswerInput({ value, onChangeText, placeholder, lines, editable = true 
   );
 }
 
-/* ------------------------------ Activity feedback ------------------------------ */
-
-/**
- * Feedback for one attended session. The questions come from `feedbackForm` (the organization's form for that day),
- * and the answers are grouped by session so each resource person sees the ratings for their own session.
- */
-function FeedbackForm({
-  visible,
-  onClose,
-  activities,
-  activityId,
-  sessionId,
-  notify,
-}: {
-  visible: boolean;
-  onClose: () => void;
-  activities: Activity[];
-  activityId: string;
-  sessionId?: string;
-  notify: Notify;
-}) {
+function Loading({ error, onRetry }: { error?: string; onRetry: () => void }) {
   const brand = useBrand();
-  const demo = useDemo();
+  if (!error) return <ActivityIndicator color={brand.primary} style={{ marginTop: 32 }} />;
+  return (
+    <Card style={{ gap: 10 }}>
+      <Text style={styles.optionText}>{error}</Text>
+      <Button label="Try again" variant="soft" onPress={onRetry} />
+    </Card>
+  );
+}
+
+/** Saves the fresh activity the server answered with, and marks the lists that count it as stale. */
+function applyDetail(detail: ActivityDetail) {
+  setResource(paths.activity(detail.activity.id), detail);
+  afterActivityChange(detail.agency.id);
+}
+
+/* ------------------------------ One feedback question ------------------------------ */
+
+const AGREE = ['Strongly disagree', 'Disagree', 'Neutral', 'Agree', 'Strongly agree'];
+const EMOJI = ['😞', '🙁', '😐', '🙂', '😄'];
+
+function AnswerField({ q, value, onChange }: { q: Question; value: Answer | undefined; onChange: (v: Answer | undefined) => void }) {
+  const brand = useBrand();
+  const n = typeof value === 'number' ? value : 0;
+
+  if (q.type === 'rating' || q.type === 'stars' || q.type === 'emoji' || q.type === 'agree') {
+    return (
+      <View style={{ gap: 8 }}>
+        <View style={styles.circles}>
+          {[1, 2, 3, 4, 5].map((k) => {
+            const on = q.type === 'stars' || q.type === 'rating' ? k <= n : k === n;
+            const label = q.type === 'agree' ? AGREE[k - 1] : `${k} of 5`;
+            return (
+              <PressableScale key={k} scaleTo={0.9} accessibilityRole="radio" accessibilityState={{ selected: k === n }} accessibilityLabel={label} onPress={() => onChange(k)} style={styles.circleCell}>
+                {q.type === 'stars' ? (
+                  <Ionicons name={on ? 'star' : 'star-outline'} size={30} color={on ? '#F59E0B' : colors.icon} />
+                ) : q.type === 'emoji' ? (
+                  <Text style={[styles.emoji, !on && { opacity: 0.45 }]}>{EMOJI[k - 1]}</Text>
+                ) : (
+                  <View style={[styles.circle, { borderColor: on ? brand.primary : colors.icon }, on && { backgroundColor: brand.primary }]} />
+                )}
+                {q.type === 'rating' || q.type === 'agree' ? <Text style={styles.circleNum}>{k}</Text> : null}
+              </PressableScale>
+            );
+          })}
+        </View>
+        {q.type === 'agree' ? (
+          <Text style={[styles.hint, { textAlign: 'center' }]}>{n ? AGREE[n - 1] : 'Strongly disagree … Strongly agree'}</Text>
+        ) : q.type === 'rating' ? (
+          <View style={styles.between}>
+            <Text style={styles.hint}>Poor</Text>
+            <Text style={styles.hint}>Excellent</Text>
+          </View>
+        ) : null}
+      </View>
+    );
+  }
+
+  if (q.type === 'scale10') {
+    return (
+      <View style={{ gap: 8 }}>
+        <View style={styles.scale}>
+          {Array.from({ length: 11 }, (_, k) => {
+            const on = value === k;
+            return (
+              <PressableScale key={k} scaleTo={0.9} accessibilityRole="radio" accessibilityState={{ selected: on }} accessibilityLabel={`${k} of 10`} onPress={() => onChange(k)} style={[styles.scaleCell, { borderColor: on ? brand.primary : colors.border }, on && { backgroundColor: brand.primary }]}>
+                <Text style={[styles.scaleNum, on && { color: '#fff' }]}>{k}</Text>
+              </PressableScale>
+            );
+          })}
+        </View>
+        <View style={styles.between}>
+          <Text style={styles.hint}>Not likely</Text>
+          <Text style={styles.hint}>Very likely</Text>
+        </View>
+      </View>
+    );
+  }
+
+  if (q.type === 'thumbs') {
+    const v = typeof value === 'object' ? value : undefined;
+    return (
+      <View style={{ gap: 10 }}>
+        <View style={{ flexDirection: 'row', gap: 10 }}>
+          {[true, false].map((up) => {
+            const on = v?.up === up;
+            return (
+              <PressableScale key={String(up)} scaleTo={0.95} accessibilityRole="radio" accessibilityState={{ selected: on }} accessibilityLabel={up ? 'Thumbs up' : 'Thumbs down'} onPress={() => onChange({ up, tags: v?.tags ?? [] })} style={[styles.thumb, { borderColor: on ? brand.primary : colors.border }, on && { backgroundColor: brand.soft }]}>
+                <Ionicons name={up ? (on ? 'thumbs-up' : 'thumbs-up-outline') : on ? 'thumbs-down' : 'thumbs-down-outline'} size={24} color={on ? brand.primary : colors.muted} />
+              </PressableScale>
+            );
+          })}
+        </View>
+        {v && q.options.length > 0 && (
+          <View style={styles.kinds}>
+            {q.options.map((t) => (
+              <Chip key={t} label={t} active={v.tags.includes(t)} onPress={() => onChange({ ...v, tags: v.tags.includes(t) ? v.tags.filter((x) => x !== t) : [...v.tags, t] })} />
+            ))}
+          </View>
+        )}
+      </View>
+    );
+  }
+
+  if (q.type === 'choice') {
+    return (
+      <View style={{ gap: 2 }}>
+        {q.options.map((o) => {
+          const on = value === o;
+          return (
+            <PressableScale key={o} scaleTo={0.99} accessibilityRole="radio" accessibilityState={{ selected: on }} onPress={() => onChange(o)} style={styles.choice}>
+              <View style={[styles.radio, { borderColor: on ? brand.primary : colors.icon }]}>{on && <View style={[styles.radioDot, { backgroundColor: brand.primary }]} />}</View>
+              <Text style={[styles.optionText, { flex: 1 }]}>{o}</Text>
+            </PressableScale>
+          );
+        })}
+      </View>
+    );
+  }
+
+  return <AnswerInput value={typeof value === 'string' ? value : ''} onChangeText={(t) => onChange(t)} placeholder="Your answer" lines={2} maxLength={2000} />;
+}
+
+/* ------------------------------ Session feedback ------------------------------ */
+
+const FEEDBACK_TONE = { open: 'info', submitted: 'ok', locked: 'muted', 'not-attended': 'warn' } as const;
+
+/** Rates one session with the form the organization set for that day. */
+function FeedbackForm({ visible, onClose, activityId, sessionId, notify }: { visible: boolean; onClose: () => void; activityId: string; sessionId?: string; notify: Notify }) {
+  const brand = useBrand();
+  const res = useResource<ActivityDetail>(visible && activityId ? paths.activity(activityId) : null);
+  const detail = res.data;
+  const sessions = detail?.feedback?.sessions ?? [];
   const [picked, setPicked] = useState<string | null>(null);
-  const [pickedSession, setPickedSession] = useState<string | null>(null);
-  const [answers, setAnswers] = useState<FeedbackAnswers>({});
+  const [answers, setAnswers] = useState<Record<string, Answer>>({});
   const [anonymous, setAnonymous] = useState(false);
   const [tried, setTried] = useState(false);
+  const [busy, setBusy] = useState(false);
 
-  const aid = picked ?? activityId;
-  const activity = activities.find((a) => a.id === aid) ?? activities[0];
-  const openRows = activity ? feedbackOf(demo, activity).rows.filter((r) => r.gate.open) : [];
-  const sid = pickedSession ?? (picked ? undefined : sessionId) ?? (openRows.find((r) => !r.entry) ?? openRows[0])?.session.id;
-  const row = openRows.find((r) => r.session.id === sid);
-  const sent = row?.entry;
-  const shown = sent?.answers ?? answers;
-  const isEmpty = (id: string) => shown[id] === undefined || shown[id] === '';
-  const missing = (id: string) => tried && !sent && feedbackForm.questions.some((q) => q.id === id && q.required && !answers[id]);
+  const chosen = sessions.find((x) => x.id === (picked ?? sessionId)) ?? sessions.find((x) => x.state === 'open') ?? sessions[0];
+  const form = chosen ? detail?.feedback?.forms.find((f) => f.day === chosen.day) : undefined;
+  const questions = form?.questions ?? [];
+  const empty = (v: Answer | undefined) => v === undefined || v === '' || (typeof v === 'string' && !v.trim());
+  const missing = (q: Question) => tried && q.required && empty(answers[q.id]);
 
   const reset = () => {
     setAnswers({});
@@ -170,18 +295,30 @@ function FeedbackForm({
   const close = () => {
     onClose();
     setPicked(null);
-    setPickedSession(null);
     reset();
   };
 
-  const submit = () => {
-    if (!activity || !row) return;
+  const submit = async () => {
+    if (!chosen || busy) return;
     setTried(true);
-    if (feedbackForm.questions.some((q) => q.required && !answers[q.id])) return;
-    demoActions.submitFeedback(activity.id, row.session.id, answers, anonymous);
-    notify('Feedback submitted');
-    close();
+    if (questions.some((q) => q.required && empty(answers[q.id]))) return;
+    setBusy(true);
+    try {
+      const next = await api.post<ActivityDetail>('/api/mobile/feedback', { sessionId: chosen.id, answers, anonymous, clientId: newId() });
+      applyDetail(next);
+      notify('Thank you. Your feedback was sent.');
+      reset();
+      const another = next.feedback?.sessions.find((x) => x.state === 'open');
+      if (another) setPicked(another.id);
+      else close();
+    } catch (e) {
+      notify(errorText(e));
+    } finally {
+      setBusy(false);
+    }
   };
+
+  const canSend = chosen?.state === 'open';
 
   return (
     <FormModal
@@ -189,136 +326,61 @@ function FeedbackForm({
       onClose={close}
       title="Session feedback"
       footer={
-        !row ? (
-          <Button label="Close" variant="soft" onPress={close} />
-        ) : sent ? (
-          <Button label="Close" variant="soft" onPress={close} />
-        ) : (
+        canSend ? (
           <View style={{ flexDirection: 'row', gap: 10 }}>
             <Button label="Clear form" variant="soft" style={{ flex: 1 }} onPress={reset} />
-            <Button label="Submit" style={{ flex: 1 }} onPress={submit} />
+            <Button label={busy ? 'Sending…' : 'Submit'} disabled={busy} style={{ flex: 1 }} onPress={submit} />
           </View>
+        ) : (
+          <Button label="Close" variant="soft" onPress={close} />
         )
       }
     >
-      <FormHeader title={row?.session.title ?? 'Session feedback'}>
-        {row && <Text style={styles.hint}>{row.session.date} · {row.session.speaker}</Text>}
-        {row && (
-          <View style={styles.row}>
-            {sent ? <StatusPill label="Submitted" tone="ok" /> : <Text style={[styles.hint, { color: colors.danger }]}>* Required</Text>}
-          </View>
-        )}
-      </FormHeader>
-
-      {activities.length > 1 && (
-        <Dropdown
-          label="Activity"
-          value={activity?.id ?? ''}
-          onChange={(v) => {
-            setPicked(v);
-            setPickedSession(null);
-            reset();
-          }}
-          options={activities.map((a) => {
-            const fb = feedbackOf(demo, a);
-            return { value: a.id, label: a.title, note: fb.open ? `${fb.answered} of ${fb.open} sessions answered` : 'No attended sessions yet' };
-          })}
-        />
-      )}
-
-      {openRows.length > 0 && (
-        <Dropdown
-          label="Session"
-          value={sid ?? ''}
-          onChange={(v) => {
-            setPickedSession(v);
-            reset();
-          }}
-          options={openRows.map((r) => ({ value: r.session.id, label: r.session.title, note: r.entry ? 'Submitted' : `${r.session.date} · ${r.record.status}` }))}
-        />
-      )}
-
-      {!row && (
-        <Card style={{ gap: 4 }}>
-          <Text style={styles.q}>No session to rate yet</Text>
-          <Text style={styles.hint}>Feedback opens for each session once you check out of it.</Text>
+      {!detail ? (
+        <Loading error={res.error} onRetry={res.refresh} />
+      ) : !detail.feedback || sessions.length === 0 ? (
+        <Card>
+          <Text style={styles.optionText}>{detail.registered ? 'This activity has no feedback forms yet.' : 'Register for this activity to give feedback.'}</Text>
         </Card>
-      )}
+      ) : (
+        <>
+          <FormHeader title={detail.activity.title} subtitle="Your answers help the organization improve its sessions.">
+            <View style={styles.row}>{canSend ? <Text style={[styles.hint, { color: colors.danger }]}>* Required</Text> : null}</View>
+          </FormHeader>
 
-      {row && feedbackForm.questions.map((q) => (
-        <Question key={q.id} label={q.label} required={q.required} error={missing(q.id)}>
-          {q.type === 'rating' && (
-            <View style={{ gap: 8 }}>
-              <View style={styles.circles}>
-                {[1, 2, 3, 4, 5].map((n) => {
-                  const on = n <= Number(shown[q.id] ?? 0);
-                  return (
-                    <PressableScale
-                      key={n}
-                      scaleTo={0.9}
-                      accessibilityRole="button"
-                      accessibilityLabel={`${n} of 5`}
-                      disabled={!!sent}
-                      onPress={() => setAnswers((a) => ({ ...a, [q.id]: n }))}
-                      style={styles.circleCell}
-                    >
-                      <View style={[styles.circle, { borderColor: on ? brand.primary : colors.icon }, on && { backgroundColor: brand.primary }]} />
-                      <Text style={styles.circleNum}>{n}</Text>
-                    </PressableScale>
-                  );
-                })}
-              </View>
-              <View style={styles.between}>
-                <Text style={styles.hint}>{q.low}</Text>
-                <Text style={styles.hint}>{q.high}</Text>
-              </View>
-            </View>
-          )}
-          {q.type === 'choice' && (
-            <View style={{ gap: 2 }}>
-              {q.options.map((o) => {
-                const on = shown[q.id] === o;
-                return (
-                  <PressableScale
-                    key={o}
-                    scaleTo={0.99}
-                    accessibilityRole="radio"
-                    accessibilityState={{ selected: on }}
-                    disabled={!!sent}
-                    onPress={() => setAnswers((a) => ({ ...a, [q.id]: o }))}
-                    style={styles.choice}
-                  >
-                    <View style={[styles.radio, { borderColor: on ? brand.primary : colors.icon }]}>{on && <View style={[styles.radioDot, { backgroundColor: brand.primary }]} />}</View>
-                    <Text style={styles.optionText}>{o}</Text>
-                  </PressableScale>
-                );
-              })}
-            </View>
-          )}
-          {q.type === 'comment' && (
-            <AnswerInput
-              value={String(isEmpty(q.id) ? '' : shown[q.id])}
-              editable={!sent}
-              onChangeText={(t) => setAnswers((a) => ({ ...a, [q.id]: t }))}
-              placeholder="Your answer"
-              lines={2}
-            />
-          )}
-        </Question>
-      ))}
-
-      {row && feedbackForm.anonymousAllowed && (
-        <Card style={styles.anon}>
-          <View style={{ flex: 1 }}>
-            <Text style={styles.q}>Send anonymously</Text>
-          </View>
-          <Switch
-            value={sent ? sent.anonymous : anonymous}
-            disabled={!!sent}
-            onValueChange={setAnonymous}
-            trackColor={{ true: brand.primary, false: colors.border }}
+          <Dropdown
+            label="Session"
+            required
+            value={chosen?.id ?? ''}
+            onChange={(v) => {
+              setPicked(v);
+              reset();
+            }}
+            options={sessions.map((x) => ({ value: x.id, label: `Day ${x.day} · ${x.title}`, note: x.note }))}
           />
-        </Card>
+
+          {chosen && !canSend ? (
+            <Card style={styles.stateCard}>
+              <StatusPill label={chosen.state === 'submitted' ? 'Submitted' : chosen.state === 'locked' ? 'Not open yet' : 'Check-in needed'} tone={FEEDBACK_TONE[chosen.state]} />
+              <Text style={[styles.optionText, { flex: 1 }]}>{chosen.note}</Text>
+            </Card>
+          ) : (
+            <>
+              {questions.map((q) => (
+                <QuestionCard key={q.id} label={q.text} required={q.required} error={missing(q)}>
+                  <AnswerField q={q} value={answers[q.id]} onChange={(v) => setAnswers((a) => ({ ...a, [q.id]: v as Answer }))} />
+                </QuestionCard>
+              ))}
+              <Card style={styles.anon}>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.q}>Send anonymously</Text>
+                  <Text style={styles.hint}>Staff see your answers without your name.</Text>
+                </View>
+                <Switch value={anonymous} onValueChange={setAnonymous} trackColor={{ true: brand.primary, false: colors.border }} />
+              </Card>
+            </>
+          )}
+        </>
       )}
     </FormModal>
   );
@@ -326,40 +388,104 @@ function FeedbackForm({
 
 /* ------------------------------ Reentry plan ------------------------------ */
 
-function ReentryForm({ visible, onClose, activities, activityId, notify }: { visible: boolean; onClose: () => void; activities: Activity[]; activityId: string; notify: Notify }) {
-  const brand = useBrand();
-  const demo = useDemo();
-  const [picked, setPicked] = useState<string | null>(null);
-  const [edits, setEdits] = useState<Record<string, string> | null>(null);
-  const [doc, setDoc] = useState<string | null | undefined>(undefined);
-  const [tried, setTried] = useState(false);
+const REENTRY_FIELDS: { id: keyof ReentryValues; label: string; hint: string; required?: boolean; lines: number; max: number }[] = [
+  { id: 'summary', label: 'What will you do?', hint: 'One sentence, e.g. Set up a tapping schedule on our farm', required: true, lines: 1, max: 255 },
+  { id: 'timeline', label: 'When will you do it?', hint: 'e.g. July to September', lines: 1, max: 255 },
+  { id: 'details', label: 'How will you do it?', hint: 'The steps you will take', required: true, lines: 5, max: 10000 },
+  { id: 'expected', label: 'What result do you expect?', hint: 'What will be different', lines: 3, max: 5000 },
+  { id: 'support', label: 'What help do you need?', hint: 'From the organization or others', lines: 3, max: 5000 },
+];
 
-  const aid = picked ?? activityId;
-  const activity = activities.find((a) => a.id === aid) ?? activities[0];
-  const saved = activity ? demo.reentry[activity.id] : undefined;
-  const submitted = saved?.status === 'submitted';
-  const values = edits ?? saved?.values ?? {};
-  const document = doc === undefined ? saved?.document : (doc ?? undefined);
-  const missing = (id: string) => tried && !submitted && reentryFields.some((f) => f.id === id && f.required && !values[f.id]?.trim());
+type PickedFile = { uri: string; name: string; mime?: string | null; size?: number | null; base64?: string | null };
+type Draft = { values: ReentryValues; doc: PickedFile | null };
+const draftKey = (activityId: string) => `unifyle.reentry.draft.${activityId}`;
+
+const DOC_TYPES = ['application/pdf', 'application/msword', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'image/jpeg', 'image/png'];
+
+async function pickDocument(types: string[] | string, maxMb: number, notify: Notify): Promise<PickedFile | null> {
+  const res = await DocumentPicker.getDocumentAsync({ type: types, copyToCacheDirectory: true, multiple: false });
+  if (res.canceled || !res.assets?.[0]) return null;
+  const a = res.assets[0];
+  if (a.size && a.size > maxMb * MB) {
+    notify(`That file is too big. Choose one under ${maxMb} MB.`);
+    return null;
+  }
+  return { uri: a.uri, name: a.name, mime: a.mimeType, size: a.size };
+}
+
+function ReentryForm({ visible, onClose, activityId, notify }: { visible: boolean; onClose: () => void; activityId: string; notify: Notify }) {
+  const brand = useBrand();
+  const res = useResource<ActivityDetail>(visible && activityId ? paths.activity(activityId) : null);
+  const detail = res.data;
+  const plan = detail?.reentry;
+  const submitted = plan?.status === 'submitted';
+  const [draft, setDraft] = useState<Draft>({ values: {}, doc: null });
+  const [hasDraft, setHasDraft] = useState(false);
+  const [tried, setTried] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  // a draft lives on this phone until it is submitted
+  useEffect(() => {
+    if (!visible || !activityId) return;
+    let live = true;
+    AsyncStorage.getItem(draftKey(activityId))
+      .then((raw) => {
+        if (!live) return;
+        const saved = raw ? (JSON.parse(raw) as Draft) : null;
+        setDraft(saved ?? { values: {}, doc: null });
+        setHasDraft(!!saved);
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [visible, activityId]);
+
+  const values = submitted ? plan!.values : draft.values;
+  const missing = (f: (typeof REENTRY_FIELDS)[number]) => tried && !submitted && !!f.required && !values[f.id]?.trim();
 
   const close = () => {
     onClose();
-    setPicked(null);
-    setEdits(null);
-    setDoc(undefined);
     setTried(false);
   };
 
-  const save = (submit: boolean) => {
-    if (!activity) return;
-    if (submit) {
-      setTried(true);
-      if (reentryFields.some((f) => f.required && !values[f.id]?.trim())) return;
-    }
-    demoActions.saveReentry(activity.id, values, document, submit);
-    notify(submit ? 'Reentry plan submitted' : 'Draft saved');
+  const saveDraft = async () => {
+    await AsyncStorage.setItem(draftKey(activityId), JSON.stringify(draft)).catch(() => {});
+    setHasDraft(true);
+    notify('Draft saved on this phone');
     close();
   };
+
+  const submit = async () => {
+    if (busy || !detail) return;
+    setTried(true);
+    if (REENTRY_FIELDS.some((f) => f.required && !draft.values[f.id]?.trim())) return;
+    setBusy(true);
+    try {
+      const document = draft.doc ? await toUpload(draft.doc.uri, draft.doc.name, draft.doc.mime) : null;
+      const next = await api.put<ActivityDetail>(`/api/mobile/reentry/${activityId}`, { values: draft.values, document, clientId: newId() }, { timeoutMs: 120000 });
+      applyDetail(next);
+      AsyncStorage.removeItem(draftKey(activityId)).catch(() => {});
+      setHasDraft(false);
+      notify('Reentry plan submitted');
+      close();
+    } catch (e) {
+      notify(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const attach = async () => {
+    try {
+      const doc = await pickDocument(DOC_TYPES, 10, notify);
+      if (doc) setDraft((d) => ({ ...d, doc }));
+    } catch {
+      notify('Could not open your files');
+    }
+  };
+
+  const docName = submitted ? plan?.document?.name : draft.doc?.name;
 
   return (
     <FormModal
@@ -367,213 +493,284 @@ function ReentryForm({ visible, onClose, activities, activityId, notify }: { vis
       onClose={close}
       title="Reentry plan"
       footer={
-        submitted ? (
+        !detail || submitted || !detail.registered ? (
           <Button label="Close" variant="soft" onPress={close} />
         ) : (
           <View style={{ flexDirection: 'row', gap: 10 }}>
-            <Button label="Save draft" variant="soft" style={{ flex: 1 }} onPress={() => save(false)} />
-            <Button label="Submit plan" style={{ flex: 1 }} onPress={() => save(true)} />
+            <Button label="Save draft" variant="soft" style={{ flex: 1 }} disabled={busy} onPress={saveDraft} />
+            <Button label={busy ? 'Submitting…' : 'Submit plan'} style={{ flex: 1 }} disabled={busy} onPress={submit} />
           </View>
         )
       }
     >
-      <FormHeader title="Reentry plan">
-        <View style={styles.row}>
-          {submitted ? <StatusPill label="Submitted" tone="ok" /> : saved ? <StatusPill label="Draft" tone="info" /> : <Text style={[styles.hint, { color: colors.danger }]}>* Required</Text>}
-        </View>
-      </FormHeader>
+      {!detail ? (
+        <Loading error={res.error} onRetry={res.refresh} />
+      ) : !detail.registered ? (
+        <Card>
+          <Text style={styles.optionText}>Register for this activity to send a reentry plan.</Text>
+        </Card>
+      ) : (
+        <>
+          <FormHeader title={detail.activity.title} subtitle="How you will use what you learned, once you are back home or at work.">
+            <View style={styles.row}>
+              {submitted ? (
+                <StatusPill label={`Submitted ${plan?.submitted ?? ''}`.trim()} tone="ok" />
+              ) : hasDraft ? (
+                <StatusPill label="Draft on this phone" tone="info" />
+              ) : (
+                <Text style={[styles.hint, { color: colors.danger }]}>* Required</Text>
+              )}
+            </View>
+          </FormHeader>
 
-      <Dropdown
-        label="Activity"
-        value={activity?.id ?? ''}
-        onChange={(v) => {
-          setPicked(v);
-          setEdits(null);
-          setDoc(undefined);
-          setTried(false);
-        }}
-        options={activities.map((a) => ({
-          value: a.id,
-          label: a.title,
-          note: demo.reentry[a.id]?.status === 'submitted' ? 'Submitted' : a.dates,
-        }))}
-      />
+          {REENTRY_FIELDS.map((f) => (
+            <QuestionCard key={f.id} label={f.label} required={f.required} error={missing(f)}>
+              <AnswerInput
+                value={values[f.id] ?? ''}
+                editable={!submitted}
+                maxLength={f.max}
+                onChangeText={(t) => setDraft((d) => ({ ...d, values: { ...d.values, [f.id]: t } }))}
+                placeholder={f.hint}
+                lines={f.lines}
+              />
+            </QuestionCard>
+          ))}
 
-      {reentryFields.map((f) => (
-        <Question key={f.id} label={f.label} required={f.required} error={missing(f.id)}>
-          <AnswerInput
-            value={values[f.id] ?? ''}
-            editable={!submitted}
-            onChangeText={(t) => setEdits({ ...values, [f.id]: t })}
-            placeholder={f.hint}
-            lines={f.lines}
-          />
-        </Question>
-      ))}
-
-      <Question label="Attached document (optional)">
-        {document ? (
-          <View style={styles.file}>
-            <Ionicons name="document-text-outline" size={22} color={brand.primary} />
-            <Text style={[styles.optionText, { flex: 1 }]} numberOfLines={1}>
-              {document}
-            </Text>
-            {!submitted && (
-              <PressableScale accessibilityRole="button" accessibilityLabel="Remove document" scaleTo={0.9} onPress={() => setDoc(null)}>
-                <Ionicons name="close-circle" size={20} color={colors.muted} />
+          <QuestionCard label="Attached document (optional)">
+            {docName ? (
+              <PressableScale
+                scaleTo={0.99}
+                accessibilityRole="button"
+                disabled={!submitted || !plan?.document}
+                onPress={() => plan?.document && openFile(plan.document).catch((e) => notify(errorText(e)))}
+                style={styles.file}
+              >
+                <Ionicons name="document-text-outline" size={22} color={brand.primary} />
+                <Text style={[styles.optionText, { flex: 1 }]} numberOfLines={1}>
+                  {docName}
+                </Text>
+                {!submitted && (
+                  <PressableScale accessibilityRole="button" accessibilityLabel="Remove document" scaleTo={0.9} onPress={() => setDraft((d) => ({ ...d, doc: null }))}>
+                    <Ionicons name="close-circle" size={20} color={colors.muted} />
+                  </PressableScale>
+                )}
+              </PressableScale>
+            ) : submitted ? (
+              <Text style={styles.hint}>No document attached.</Text>
+            ) : (
+              <PressableScale scaleTo={0.98} accessibilityRole="button" onPress={attach} style={[styles.drop, { borderColor: brand.primary, backgroundColor: brand.soft }]}>
+                <Ionicons name="attach" size={26} color={brand.primary} />
+                <Text style={[styles.dropText, { color: brand.dark }]}>Attach a document</Text>
+                <Text style={styles.hint}>PDF, Word or a photo, up to 10 MB</Text>
               </PressableScale>
             )}
-          </View>
-        ) : (
-          <PressableScale
-            scaleTo={0.98}
-            accessibilityRole="button"
-            disabled={submitted}
-            onPress={() => setDoc('Reentry-plan.pdf')}
-            style={[styles.drop, { borderColor: brand.primary, backgroundColor: brand.soft }]}
-          >
-            <Ionicons name="attach" size={26} color={brand.primary} />
-            <Text style={[styles.dropText, { color: brand.dark }]}>Attach a document</Text>
-            <Text style={styles.hint}>Sample file, nothing is uploaded</Text>
-          </PressableScale>
-        )}
-      </Question>
+          </QuestionCard>
+        </>
+      )}
     </FormModal>
   );
 }
 
 /* ------------------------------ Output submissions ------------------------------ */
 
+const OUTPUT_KINDS = ['Photo', 'File', 'Video'] as const;
+type OutputKind = (typeof OUTPUT_KINDS)[number];
 const KIND_ICON: Record<OutputKind, React.ComponentProps<typeof Ionicons>['name']> = {
   Photo: 'image-outline',
   File: 'document-text-outline',
   Video: 'videocam-outline',
 };
-const KIND_FILE: Record<OutputKind, string> = { Photo: 'output-photo.jpg', File: 'output-report.pdf', Video: 'output-video.mp4' };
 const WHOLE = 'whole';
 
-function OutputForm({ visible, onClose, activities, activityId, notify }: { visible: boolean; onClose: () => void; activities: Activity[]; activityId: string; notify: Notify }) {
+function OutputForm({ visible, onClose, activityId, notify }: { visible: boolean; onClose: () => void; activityId: string; notify: Notify }) {
   const brand = useBrand();
-  const demo = useDemo();
-  const [picked, setPicked] = useState<string | null>(null);
+  const res = useResource<ActivityDetail>(visible && activityId ? paths.activity(activityId) : null);
+  const detail = res.data;
+  const outputs = detail?.outputs ?? [];
+  const sessions = (detail?.days ?? []).flatMap((d) => d.sessions);
   const [title, setTitle] = useState('');
   const [kind, setKind] = useState<OutputKind>('Photo');
   const [session, setSession] = useState(WHOLE);
-  const [attached, setAttached] = useState(false);
+  const [file, setFile] = useState<PickedFile | null>(null);
   const [tried, setTried] = useState(false);
-
-  const aid = picked ?? activityId;
-  const activity = activities.find((a) => a.id === aid) ?? activities[0];
-  const outputs = activity ? (demo.outputs[activity.id] ?? []) : [];
+  const [busy, setBusy] = useState(false);
+  const locked = detail?.certificate?.state === 'Released';
 
   const reset = () => {
     setTitle('');
     setKind('Photo');
     setSession(WHOLE);
-    setAttached(false);
+    setFile(null);
     setTried(false);
   };
   const close = () => {
     onClose();
-    setPicked(null);
     reset();
   };
 
-  const submit = () => {
-    if (!activity) return;
+  const pickMedia = async (from: 'library' | 'camera') => {
+    const video = kind === 'Video';
+    if (from === 'camera') {
+      const ok = await ImagePicker.requestCameraPermissionsAsync();
+      if (!ok.granted) return notify('Allow camera access to take a photo or video');
+    }
+    const options: ImagePicker.ImagePickerOptions = { mediaTypes: [video ? 'videos' : 'images'], quality: 0.8, videoMaxDuration: 120 };
+    const r = from === 'camera' ? await ImagePicker.launchCameraAsync(options) : await ImagePicker.launchImageLibraryAsync(options);
+    if (r.canceled || !r.assets[0]) return;
+    const a = r.assets[0];
+    const limit = video ? 20 : 10;
+    if (a.fileSize && a.fileSize > limit * MB) return notify(`That ${video ? 'video' : 'photo'} is too big. Choose one under ${limit} MB.`);
+    const ext = video ? 'mp4' : 'jpg';
+    setFile({ uri: a.uri, name: a.fileName ?? `output-${Date.now()}.${ext}`, mime: a.mimeType, size: a.fileSize });
+  };
+
+  const choose = async (from: 'library' | 'camera' | 'files') => {
+    try {
+      if (from === 'files') {
+        const doc = await pickDocument(kind === 'File' ? '*/*' : kind === 'Video' ? 'video/*' : 'image/*', kind === 'Video' ? 20 : 10, notify);
+        if (doc) setFile(doc);
+      } else await pickMedia(from);
+    } catch {
+      notify('Could not open your files');
+    }
+  };
+
+  const submit = async () => {
+    if (busy || !detail) return;
     setTried(true);
-    if (!title.trim() || !attached) return;
-    demoActions.addOutput(activity.id, { title: title.trim(), kind, session: session === WHOLE ? undefined : allSessions.find((x) => x.id === session)?.title });
-    notify('Output submitted');
-    reset();
+    if (!title.trim() || !file) return;
+    setBusy(true);
+    try {
+      const upload = await toUpload(file.uri, file.name, file.mime);
+      const next = await api.post<ActivityDetail>(
+        '/api/mobile/outputs',
+        { activityId, title: title.trim(), kind, sessionId: session === WHOLE ? null : session, file: upload, clientId: newId() },
+        { timeoutMs: 180000 },
+      );
+      applyDetail(next);
+      notify('Output submitted');
+      reset();
+    } catch (e) {
+      notify(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const remove = async (id: string, name: string) => {
+    if (!(await confirmAction('Remove this output?', name, 'Remove'))) return;
+    try {
+      applyDetail(await api.del<ActivityDetail>(`/api/mobile/outputs/${id}`));
+      notify('Output removed');
+    } catch (e) {
+      notify(errorText(e));
+    }
   };
 
   return (
     <FormModal visible={visible} onClose={close} title="Output submission" footer={<Button label="Done" variant="soft" onPress={close} />}>
-      <FormHeader title="Output submission" />
-
-      <Dropdown
-        label="Activity"
-        value={activity?.id ?? ''}
-        onChange={(v) => {
-          setPicked(v);
-          reset();
-        }}
-        options={activities.map((a) => ({ value: a.id, label: a.title, note: `${demo.outputs[a.id]?.length ?? 0} submitted` }))}
-      />
-
-      <Question label="Title" required error={tried && !title.trim()}>
-        <AnswerInput value={title} onChangeText={setTitle} placeholder="e.g. Tapping practicum photo" lines={1} />
-      </Question>
-
-      <Question label="Type" required>
-        <View style={styles.kinds}>
-          {outputKinds.map((k) => (
-            <Chip key={k} label={k} active={kind === k} onPress={() => { setKind(k); setAttached(false); }} />
-          ))}
-        </View>
-      </Question>
-
-      <Dropdown
-        label="Session"
-        value={session}
-        onChange={setSession}
-        options={[{ value: WHOLE, label: 'Whole activity' }, ...allSessions.map((x) => ({ value: x.id, label: x.title, note: x.date }))]}
-      />
-
-      <Question label="File" required error={tried && !attached}>
-        {attached ? (
-          <View style={styles.file}>
-            <Ionicons name={KIND_ICON[kind]} size={22} color={brand.primary} />
-            <Text style={[styles.optionText, { flex: 1 }]} numberOfLines={1}>
-              {KIND_FILE[kind]}
-            </Text>
-            <PressableScale accessibilityRole="button" accessibilityLabel="Remove file" scaleTo={0.9} onPress={() => setAttached(false)}>
-              <Ionicons name="close-circle" size={20} color={colors.muted} />
-            </PressableScale>
-          </View>
-        ) : (
-          <PressableScale
-            scaleTo={0.98}
-            accessibilityRole="button"
-            onPress={() => setAttached(true)}
-            style={[styles.drop, { borderColor: brand.primary, backgroundColor: brand.soft }]}
-          >
-            <Ionicons name="cloud-upload-outline" size={30} color={brand.primary} />
-            <Text style={[styles.dropText, { color: brand.dark }]}>Tap to choose a {kind.toLowerCase()}</Text>
-            <Text style={styles.hint}>Sample file, nothing is uploaded</Text>
-          </PressableScale>
-        )}
-      </Question>
-
-      <Button label="Submit output" onPress={submit} />
-
-      {outputs.length > 0 && (
+      {!detail ? (
+        <Loading error={res.error} onRetry={res.refresh} />
+      ) : !detail.registered ? (
+        <Card>
+          <Text style={styles.optionText}>Register for this activity to submit outputs.</Text>
+        </Card>
+      ) : (
         <>
-          <Text style={styles.q}>Submitted ({outputs.length})</Text>
-          <Card style={{ paddingVertical: 4 }}>
-            {outputs.map((o, i) => (
-              <View key={`${o.title}-${i}`} style={[styles.checkRow, i > 0 && styles.checkBorder]}>
-                <View style={[styles.kindIcon, { backgroundColor: brand.soft }]}>
-                  <Ionicons name={KIND_ICON[o.kind]} size={20} color={brand.primary} />
+          <FormHeader title={detail.activity.title} subtitle="Photos, documents or videos of what you made or did in this activity." />
+
+          {locked ? (
+            <Card>
+              <Text style={styles.optionText}>Your certificate is released, so your outputs are final.</Text>
+            </Card>
+          ) : (
+            <>
+              <QuestionCard label="Title" required error={tried && !title.trim()}>
+                <AnswerInput value={title} onChangeText={setTitle} placeholder="e.g. Tapping practicum photo" lines={1} maxLength={255} />
+              </QuestionCard>
+
+              <QuestionCard label="Type" required>
+                <View style={styles.kinds}>
+                  {OUTPUT_KINDS.map((k) => (
+                    <Chip
+                      key={k}
+                      label={k}
+                      active={kind === k}
+                      onPress={() => {
+                        setKind(k);
+                        setFile(null);
+                      }}
+                    />
+                  ))}
                 </View>
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.rowTitle}>{o.title}</Text>
-                  <Text style={styles.hint}>
-                    {o.kind} · {o.session ?? 'Whole activity'}
-                  </Text>
-                </View>
-                <PressableScale
-                  accessibilityRole="button"
-                  accessibilityLabel={`Remove ${o.title}`}
-                  scaleTo={0.9}
-                  onPress={() => activity && demoActions.removeOutput(activity.id, i)}
-                >
-                  <Ionicons name="trash-outline" size={18} color={colors.muted} />
-                </PressableScale>
-              </View>
-            ))}
-          </Card>
+              </QuestionCard>
+
+              <Dropdown
+                label="Session"
+                value={session}
+                onChange={setSession}
+                options={[{ value: WHOLE, label: 'Whole activity' }, ...sessions.map((x) => ({ value: x.id, label: x.title, note: `${x.kind} · ${x.date}` }))]}
+              />
+
+              <QuestionCard label="File" required error={tried && !file}>
+                {file ? (
+                  <View style={styles.file}>
+                    <Ionicons name={KIND_ICON[kind]} size={22} color={brand.primary} />
+                    <Text style={[styles.optionText, { flex: 1 }]} numberOfLines={1}>
+                      {file.name}
+                    </Text>
+                    <PressableScale accessibilityRole="button" accessibilityLabel="Remove file" scaleTo={0.9} onPress={() => setFile(null)}>
+                      <Ionicons name="close-circle" size={20} color={colors.muted} />
+                    </PressableScale>
+                  </View>
+                ) : (
+                  <View style={{ gap: 8 }}>
+                    {kind !== 'File' && (
+                      <PressableScale scaleTo={0.98} accessibilityRole="button" onPress={() => choose('library')} style={[styles.drop, { borderColor: brand.primary, backgroundColor: brand.soft }]}>
+                        <Ionicons name="cloud-upload-outline" size={30} color={brand.primary} />
+                        <Text style={[styles.dropText, { color: brand.dark }]}>Choose a {kind.toLowerCase()}</Text>
+                        <Text style={styles.hint}>Up to {kind === 'Video' ? 20 : 10} MB</Text>
+                      </PressableScale>
+                    )}
+                    <View style={{ flexDirection: 'row', gap: 8 }}>
+                      {kind !== 'File' && Platform.OS !== 'web' && (
+                        <Button label={kind === 'Video' ? 'Record video' : 'Take photo'} variant="soft" style={{ flex: 1 }} onPress={() => choose('camera')} />
+                      )}
+                      <Button label={kind === 'File' ? 'Choose a file (up to 10 MB)' : 'From files'} variant="soft" style={{ flex: 1 }} onPress={() => choose('files')} />
+                    </View>
+                  </View>
+                )}
+              </QuestionCard>
+
+              <Button label={busy ? 'Uploading…' : 'Submit output'} disabled={busy} onPress={submit} />
+            </>
+          )}
+
+          {outputs.length > 0 && (
+            <>
+              <Text style={styles.q}>Submitted ({outputs.length})</Text>
+              <Card style={{ paddingVertical: 4 }}>
+                {outputs.map((o, i) => (
+                  <PressableScale key={o.id} scaleTo={0.99} accessibilityRole="button" onPress={() => openFile(o).catch((e) => notify(errorText(e)))} style={[styles.checkRow, i > 0 && styles.checkBorder]}>
+                    <View style={[styles.kindIcon, { backgroundColor: brand.soft }]}>
+                      <Ionicons name={KIND_ICON[o.kind]} size={20} color={brand.primary} />
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.rowTitle}>{o.title}</Text>
+                      <Text style={styles.hint}>
+                        {o.kind} · {o.session || 'Whole activity'} · {o.size}
+                      </Text>
+                    </View>
+                    {!locked && (
+                      <PressableScale accessibilityRole="button" accessibilityLabel={`Remove ${o.title}`} scaleTo={0.9} hitSlop={8} onPress={() => remove(o.id, o.title)}>
+                        <Ionicons name="trash-outline" size={18} color={colors.muted} />
+                      </PressableScale>
+                    )}
+                  </PressableScale>
+                ))}
+              </Card>
+            </>
+          )}
         </>
       )}
     </FormModal>
@@ -584,14 +781,10 @@ function OutputForm({ visible, onClose, activities, activityId, notify }: { visi
 
 type Open = { kind: 'feedback' | 'reentry' | 'outputs'; activityId: string; sessionId?: string } | null;
 
-/**
- * Opens the three forms from any screen. `activities` are the ones the forms may pick from; each form
- * only offers the activities where it is open (an output after a session, the reentry plan after the activity).
- */
-export function useSubmissionForms(activities: Activity[], notify: Notify) {
-  const demo = useDemo();
+/** Opens the three forms from any screen, for any activity the participant is registered for. */
+export function useSubmissionForms(notify: Notify) {
   const [open, setOpen] = useState<Open>(null);
-  const [last, setLast] = useState<NonNullable<Open>>({ kind: 'feedback', activityId: activities[0]?.id ?? '' });
+  const [last, setLast] = useState<NonNullable<Open>>({ kind: 'feedback', activityId: '' });
   const show = (next: NonNullable<Open>) => {
     setLast(next);
     setOpen(next);
@@ -603,64 +796,18 @@ export function useSubmissionForms(activities: Activity[], notify: Notify) {
     reentry: (activityId: string) => show({ kind: 'reentry', activityId }),
     outputs: (activityId: string) => show({ kind: 'outputs', activityId }),
   };
-  const reentryList = activities.filter((a) => submissionGates(demo, a).reentry.open);
-  const outputList = activities.filter((a) => submissionGates(demo, a).output.open);
 
   const node = (
     <>
-      <FeedbackForm visible={open?.kind === 'feedback'} onClose={close} activities={activities} activityId={last.activityId} sessionId={last.sessionId} notify={notify} />
-      <ReentryForm visible={open?.kind === 'reentry'} onClose={close} activities={reentryList} activityId={last.activityId} notify={notify} />
-      <OutputForm visible={open?.kind === 'outputs'} onClose={close} activities={outputList} activityId={last.activityId} notify={notify} />
+      <FeedbackForm visible={open?.kind === 'feedback'} onClose={close} activityId={last.activityId} sessionId={last.sessionId} notify={notify} />
+      <ReentryForm visible={open?.kind === 'reentry'} onClose={close} activityId={last.activityId} notify={notify} />
+      <OutputForm visible={open?.kind === 'outputs'} onClose={close} activityId={last.activityId} notify={notify} />
     </>
   );
   return { open: opener, node };
 }
 
 export type FormOpener = ReturnType<typeof useSubmissionForms>['open'];
-
-/* ------------------------------ Checklist ------------------------------ */
-
-const FORM_FOR = { feedback: 'feedback', reentry: 'reentry', output: 'outputs' } as const;
-
-/**
- * Session feedback, output submission and reentry plan for one activity, each with a check mark once done.
- * Each opens on its own: feedback per attended session, the output after a session, the reentry plan after the activity.
- */
-export function ChecklistRows({ activity, open }: { activity: Activity; open: FormOpener }) {
-  const brand = useBrand();
-  const demo = useDemo();
-  const rows = certificateStatus(demo, activity).requirements.filter((r) => r.key !== 'attendance');
-
-  return (
-    <View>
-      {rows.map((r, i) => {
-        const locked = !r.available;
-        const form = FORM_FOR[r.key as keyof typeof FORM_FOR];
-        return (
-          <PressableScale
-            key={r.key}
-            scaleTo={0.98}
-            accessibilityRole="button"
-            disabled={locked}
-            onPress={() => open[form](activity.id)}
-            style={[styles.checkRow, i > 0 && styles.checkBorder]}
-          >
-            <Ionicons
-              name={locked ? 'lock-closed-outline' : r.ok ? 'checkmark-circle' : 'ellipse-outline'}
-              size={22}
-              color={r.ok && !locked ? brand.primary : colors.icon}
-            />
-            <View style={{ flex: 1 }}>
-              <Text style={styles.rowTitle}>{r.label}</Text>
-              {r.note ? <Text style={styles.hint}>{r.note}</Text> : null}
-            </View>
-            {!locked && <Ionicons name="chevron-forward" size={16} color={colors.muted} />}
-          </PressableScale>
-        );
-      })}
-    </View>
-  );
-}
 
 const styles = StyleSheet.create({
   bar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 8, paddingBottom: 8, backgroundColor: '#fff', borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border },
@@ -678,18 +825,24 @@ const styles = StyleSheet.create({
   selectText: { flex: 1, fontSize: 14, color: colors.text },
   options: { borderRadius: radius.sm, borderWidth: 1, borderColor: colors.border, overflow: 'hidden' },
   option: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 48, paddingHorizontal: 12, paddingVertical: 8 },
-  optionText: { fontSize: 14, color: colors.text },
+  optionText: { fontSize: 14, color: colors.text, lineHeight: 20 },
   answer: { fontSize: 14, color: colors.text, borderBottomWidth: 1, borderBottomColor: colors.border, paddingVertical: 6, textAlignVertical: 'top' },
   circles: { flexDirection: 'row', justifyContent: 'space-between' },
-  circleCell: { alignItems: 'center', gap: 4, minWidth: 48 },
+  circleCell: { alignItems: 'center', gap: 4, minWidth: 48, minHeight: 44, justifyContent: 'center' },
   circle: { width: 32, height: 32, borderRadius: 16, borderWidth: 2 },
   circleNum: { fontSize: 12, color: colors.muted },
+  emoji: { fontSize: 30 },
+  scale: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
+  scaleCell: { width: 40, height: 40, borderRadius: 20, borderWidth: 1.5, alignItems: 'center', justifyContent: 'center' },
+  scaleNum: { fontSize: 14, fontWeight: '600', color: colors.text },
+  thumb: { flex: 1, minHeight: 52, borderRadius: radius.md, borderWidth: 1.5, alignItems: 'center', justifyContent: 'center' },
   drop: { alignItems: 'center', gap: 4, paddingVertical: 24, borderRadius: radius.md, borderWidth: 1.5, borderStyle: 'dashed' },
   dropText: { fontSize: 14, fontWeight: '600' },
-  choice: { flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 40 },
+  choice: { flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 44 },
   radio: { width: 20, height: 20, borderRadius: 10, borderWidth: 2, alignItems: 'center', justifyContent: 'center' },
   radioDot: { width: 10, height: 10, borderRadius: 5 },
   anon: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  stateCard: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   file: { flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 44, borderRadius: radius.sm, borderWidth: 1, borderColor: colors.border, paddingHorizontal: 12 },
   kinds: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   kindIcon: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },

@@ -2,8 +2,9 @@ import { Ionicons } from '@expo/vector-icons';
 import { Bell, BellRing, ChevronLeft, Landmark, MapPin, Share2 } from 'lucide-react-native';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useState } from 'react';
-import { FlatList, Linking, Pressable, Share, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, FlatList, Linking, Pressable, Share, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { AuthField } from '@/components/auth';
 import { BottomSheet } from '@/components/bits';
 import { useBrand } from '@/components/Brand';
 import { FullscreenImage } from '@/components/FullscreenImage';
@@ -12,11 +13,10 @@ import { ActivityCard } from '@/components/cards';
 import { useToast } from '@/components/sheets';
 import { Text } from '@/components/Text';
 import { Button, PressableScale } from '@/components/ui';
-import { Activity, activitiesOf, agencies as sampleAgencies, isRegistered } from '@/data/mock';
-import { orgContact, orgStats } from '@/data/extras';
-import { membershipExtras, orgAbout } from '@/data/sample';
+import { api, errorText } from '@/lib/api';
+import { afterActivityChange, paths, reload, setResource, useResource } from '@/lib/resource';
+import type { Activity, AgencyPage } from '@/lib/types';
 import { useStore } from '@/store/AppStore';
-import { demoActions, useDemo } from '@/store/demo';
 import { colors, shadow } from '@/theme';
 
 const TABS = ['Activities', 'About', 'Contact'] as const;
@@ -26,11 +26,16 @@ const FILTERS = ['Upcoming', 'Past', 'All'] as const;
 const RANK = { Ongoing: 0, Upcoming: 1, Completed: 2 } as const;
 
 /** The line at the bottom of an activity card: where the participant stands with it. */
-function footerOf(a: Activity, joined: Record<string, true>) {
-  if (isRegistered(a, joined)) return { text: a.status === 'Completed' ? 'Completed · you took part' : 'You are registered', action: undefined };
-  const left = a.capacity ? a.capacity.max - a.capacity.taken : 9;
-  return left > 0 ? { text: `${left} slots left`, action: 'Register' } : { text: 'Registration full', action: undefined };
+function footerOf(a: Activity) {
+  if (a.registered) return { text: a.status === 'Completed' ? 'Completed · you took part' : 'You are registered', action: undefined };
+  if (a.status === 'Completed') return { text: 'Completed', action: undefined };
+  if (a.full) return { text: 'Registration full', action: undefined };
+  const left = a.capacity ? a.capacity.max - a.capacity.taken : null;
+  return { text: left === null ? 'Open for registration' : `${left} ${left === 1 ? 'slot' : 'slots'} left`, action: 'Register' };
 }
+
+/** 13400 → 13.4K */
+const compact = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(n >= 10000 ? 0 : 1).replace(/\.0$/, '')}K` : String(n));
 
 /**
  * The agency's page, laid out like the public page on the web: banner and logo, name and handle, Subscribe
@@ -39,40 +44,69 @@ function footerOf(a: Activity, joined: Record<string, true>) {
 export default function OrgPage() {
   const { agencyId } = useLocalSearchParams<{ agencyId: string }>();
   const { agencies } = useStore();
-  const agency = agencies.find((a) => a.id === agencyId) ?? sampleAgencies[0];
+  const member = agencies.find((a) => a.id === agencyId)!;
   const brand = useBrand();
-  const demo = useDemo();
   const insets = useSafeAreaInsets();
   const { notify, toast } = useToast();
   const [tab, setTab] = useState<(typeof TABS)[number]>('Activities');
   const [filter, setFilter] = useState<(typeof FILTERS)[number]>('Upcoming');
-  const [subscribed, setSubscribed] = useState(true);
   const [viewer, setViewer] = useState<'logo' | 'cover' | null>(null);
   const [registering, setRegistering] = useState<Activity | null>(null);
+  const [code, setCode] = useState('');
+  const [codeError, setCodeError] = useState<string | undefined>();
+  const [busy, setBusy] = useState(false);
+  const path = paths.agency(agencyId);
+  const page = useResource<AgencyPage>(path);
+  const info = page.data?.agency;
+  const agency = info ?? member;
+  const subscribed = !!page.data?.subscribed;
 
-  const all = [...activitiesOf(agency.id)].sort((a, b) => RANK[a.status] - RANK[b.status]);
+  const all = [...(page.data?.activities ?? [])].sort((a, b) => RANK[a.status] - RANK[b.status]);
   const data = all.filter((a) => (filter === 'All' ? true : filter === 'Past' ? a.status === 'Completed' : a.status !== 'Completed'));
-  const contact = orgContact(agency.id);
-  const handle = `@${agency.short.toLowerCase()}`;
+  const contact = info?.contact ?? { email: '', website: '', phone: '', address: '', hours: '' };
+  const handle = info?.handle ?? `@${agency.short.toLowerCase()}`;
+
+  const toggleSubscribe = async () => {
+    if (!page.data) return;
+    const next = !subscribed;
+    // shows the change at once; the server's answer replaces it
+    setResource(path, { ...page.data, subscribed: next, stats: { ...page.data.stats, subscribers: page.data.stats.subscribers + (next ? 1 : -1) } });
+    try {
+      setResource(path, next ? await api.post<AgencyPage>(`${path}/follow`) : await api.del<AgencyPage>(`${path}/follow`));
+    } catch (e) {
+      reload(path);
+      notify(errorText(e));
+    }
+  };
 
   const open = (a: Activity) => router.navigate({ pathname: '/org/[agencyId]/activity/[id]', params: { agencyId: agency.id, id: a.id } });
   const share = async () => {
     try {
-      await Share.share({ message: `${agency.name} on UniFyle: https://unifyle.app/a/${agency.short.toLowerCase()}` });
+      await Share.share({ message: `${agency.name} (${handle}) is on UniFyle. Ask them for an invitation code to join their activities.` });
     } catch {
       notify('Could not open sharing');
     }
   };
-  const closeRegister = () => setRegistering(null);
-  const register = () => {
-    if (!registering) return;
-    if (registering.capacity && registering.capacity.taken >= registering.capacity.max) {
-      notify('This activity is full');
-      return closeRegister();
+  const closeRegister = () => {
+    setRegistering(null);
+    setCode('');
+    setCodeError(undefined);
+  };
+  const register = async () => {
+    if (!registering || busy) return;
+    if (!code.trim()) return setCodeError('Enter the activity code from the organization.');
+    setBusy(true);
+    try {
+      await api.post('/api/mobile/activities/register', { code: code.trim().toUpperCase(), activityId: registering.id });
+      notify(`You are registered for ${registering.title}`);
+      closeRegister();
+      reload(path);
+      afterActivityChange(agencyId);
+    } catch (e) {
+      setCodeError(errorText(e));
+    } finally {
+      setBusy(false);
     }
-    demoActions.joinActivity(registering.id);
-    notify(`You are registered for ${registering.title}`);
-    closeRegister();
   };
 
   const header = (
@@ -111,7 +145,7 @@ export default function OrgPage() {
               </Text>
             </View>
           </PressableScale>
-          <PressableScale accessibilityRole="button" accessibilityState={{ selected: subscribed }} scaleTo={0.96} onPress={() => setSubscribed((v) => !v)} style={[s.sub, subscribed ? s.subOn : { backgroundColor: brand.primary }]}>
+          <PressableScale accessibilityRole="button" accessibilityState={{ selected: subscribed }} scaleTo={0.96} onPress={toggleSubscribe} style={[s.sub, subscribed ? s.subOn : { backgroundColor: brand.primary }]}>
             {subscribed ? <BellRing size={18} color={brand.primary} /> : <Bell size={18} color="#fff" />}
             <Text style={[s.subText, { color: subscribed ? brand.primary : '#fff' }]}>{subscribed ? 'Subscribed' : 'Subscribe'}</Text>
           </PressableScale>
@@ -124,7 +158,7 @@ export default function OrgPage() {
         <View style={s.metaRow}>
           <View style={s.metaItem}>
             <Landmark size={16} color={colors.muted} />
-            <Text style={s.metaText}>{orgAbout.type}</Text>
+            <Text style={s.metaText}>{info?.type ?? 'Agency'}</Text>
           </View>
           <View style={s.metaItem}>
             <MapPin size={16} color={colors.muted} />
@@ -136,9 +170,9 @@ export default function OrgPage() {
       {/* Three numbers, divided by thin lines */}
       <View style={s.stats}>
         {[
-          [orgStats.subscribers, 'Subscribers'],
-          [String(all.length), 'Activities'],
-          [orgStats.participantsReached, 'Participants reached'],
+          [page.data ? compact(page.data.stats.subscribers) : '–', 'Subscribers'],
+          [page.data ? String(page.data.stats.activities) : '–', 'Activities'],
+          [page.data ? compact(page.data.stats.participantsReached) : '–', 'Participants reached'],
         ].map(([v, k], i) => (
           <View key={k} style={[s.stat, i > 0 && s.statLine]}>
             <Text style={s.statValue}>{v}</Text>
@@ -176,8 +210,8 @@ export default function OrgPage() {
   const sheet = (
     <BottomSheet visible={registering !== null} onClose={closeRegister} title="Register" subtitle={registering?.title}>
       <View style={{ gap: 16 }}>
-        <Text style={s.sheetText}>Confirm that you want to take part in this activity. Your agency will see you on the participant list.</Text>
-        <Button label="Register" size="lg" onPress={register} />
+        <AuthField label="Activity code" value={code} onChangeText={(v) => { setCode(v); setCodeError(undefined); }} error={codeError} placeholder="e.g. PRRI-BW01" autoCapitalize="characters" autoCorrect={false} returnKeyType="done" onSubmitEditing={register} />
+        <Button label={busy ? 'Registering…' : 'Register'} size="lg" disabled={busy} onPress={register} />
       </View>
     </BottomSheet>
   );
@@ -196,11 +230,25 @@ export default function OrgPage() {
               <View style={{ gap: 14, padding: 16 }}>
                 <View style={s.box}>
                   <Text style={[s.boxTitle, { color: brand.dark }]}>About</Text>
-                  <Text style={s.about}>{orgAbout.description}</Text>
+                  <Text style={s.about}>{info?.description || 'This organization has not added a description yet.'}</Text>
                 </View>
+                {([['Mission', info?.mission], ['Vision', info?.vision], ['Mandate', info?.mandate]] as const)
+                  .filter(([, v]) => !!v)
+                  .map(([k, v]) => (
+                    <View key={k} style={s.box}>
+                      <Text style={[s.boxTitle, { color: brand.dark }]}>{k}</Text>
+                      <Text style={s.about}>{v}</Text>
+                    </View>
+                  ))}
+                {info?.values.length ? (
+                  <View style={s.box}>
+                    <Text style={[s.boxTitle, { color: brand.dark }]}>Core values</Text>
+                    <Text style={s.about}>{info.values.join(' · ')}</Text>
+                  </View>
+                ) : null}
                 <View style={s.box}>
                   <Text style={[s.boxTitle, { color: brand.dark }]}>Organization details</Text>
-                  {orgAbout.facts.map(([k, v]) => (
+                  {(info?.facts ?? [['Region', agency.region]]).map(([k, v]) => (
                     <View key={k} style={s.kv}>
                       <Text style={s.k}>{k}</Text>
                       <Text style={s.v}>{v}</Text>
@@ -210,11 +258,11 @@ export default function OrgPage() {
                 <View style={s.box}>
                   <Text style={[s.boxTitle, { color: brand.dark }]}>My membership</Text>
                   {[
-                    ['Role', agency.role],
-                    ['Category', agency.category ?? 'Farmer'],
-                    ['Affiliation', membershipExtras.affiliation],
-                    ['Status', membershipExtras.status],
-                    ['Joined', agency.memberSince || 'Today'],
+                    ['Role', member.role],
+                    ['Category', member.category || 'Not set'],
+                    ...(member.affiliation ? [['Affiliation', member.affiliation]] : []),
+                    ['Status', info?.membershipStatus ?? 'Active'],
+                    ['Joined', member.memberSince || '–'],
                   ].map(([k, v]) => (
                     <View key={k} style={s.kv}>
                       <Text style={s.k}>{k}</Text>
@@ -229,10 +277,11 @@ export default function OrgPage() {
                   <Text style={[s.boxTitle, { color: brand.dark }]}>Get in touch</Text>
                   {[
                     { icon: 'mail-outline' as const, label: 'Email', value: contact.email, url: `mailto:${contact.email}` },
-                    { icon: 'globe-outline' as const, label: 'Website', value: contact.website, url: `https://${contact.website}` },
+                    { icon: 'call-outline' as const, label: 'Phone', value: contact.phone, url: `tel:${contact.phone.replace(/[^\d+]/g, '')}` },
+                    { icon: 'globe-outline' as const, label: 'Website', value: contact.website, url: /^https?:/.test(contact.website) ? contact.website : `https://${contact.website}` },
                     { icon: 'location-outline' as const, label: 'Address', value: contact.address, url: `https://maps.google.com/?q=${encodeURIComponent(contact.address)}` },
                     { icon: 'time-outline' as const, label: 'Office hours', value: contact.hours, url: undefined },
-                  ].map((r) => (
+                  ].filter((r) => !!r.value).map((r) => (
                     <PressableScale key={r.label} scaleTo={0.99} accessibilityRole={r.url ? 'link' : 'text'} disabled={!r.url} onPress={() => r.url && Linking.openURL(r.url).catch(() => notify('Could not open this link'))} style={s.contactRow}>
                       <View style={[s.contactIcon, { backgroundColor: brand.soft }]}>
                         <Ionicons name={r.icon} size={20} color={brand.primary} />
@@ -244,7 +293,21 @@ export default function OrgPage() {
                       {r.url ? <Ionicons name="open-outline" size={18} color={colors.icon} /> : null}
                     </PressableScale>
                   ))}
-                  <Text style={s.sampleNote}>Sample contact details for this preview.</Text>
+                  {!contact.email && !contact.phone && !contact.website && !contact.address ? (
+                    <Text style={s.sampleNote}>This organization has not added contact details yet.</Text>
+                  ) : null}
+                  <Button
+                    label="Message the organization"
+                    variant="soft"
+                    onPress={async () => {
+                      try {
+                        const res = await api.post<{ created: number }>(`${paths.messaging(agencyId)}/contact`);
+                        router.push({ pathname: '/messages/[agencyId]', params: { agencyId, group: String(res.created) } });
+                      } catch (e) {
+                        notify(errorText(e));
+                      }
+                    }}
+                  />
                 </View>
               </View>
             )
@@ -263,9 +326,19 @@ export default function OrgPage() {
         keyExtractor={(a) => a.id}
         ListHeaderComponent={header}
         contentContainerStyle={{ paddingBottom: 32 }}
-        ListEmptyComponent={<Text style={s.empty}>No {filter === 'All' ? '' : filter.toLowerCase() + ' '}activities.</Text>}
+        refreshing={page.refreshing}
+        onRefresh={page.refresh}
+        ListEmptyComponent={
+          page.loading ? (
+            <ActivityIndicator color={brand.primary} style={{ marginTop: 32 }} />
+          ) : page.error && !page.data ? (
+            <Text style={s.empty}>{page.error}</Text>
+          ) : (
+            <Text style={s.empty}>No {filter === 'All' ? '' : filter.toLowerCase() + ' '}activities.</Text>
+          )
+        }
         renderItem={({ item }) => {
-          const f = footerOf(item, demo.joined);
+          const f = footerOf(item);
           return <ActivityCard activity={item} footerText={f.text} action={f.action} onPress={() => open(item)} onAction={() => setRegistering(item)} />;
         }}
       />
